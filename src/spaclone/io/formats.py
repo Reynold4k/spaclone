@@ -165,7 +165,7 @@ def _f(name: str, tool: str, **kw: Any) -> ReceptorFormat:
 
 
 _AIRR_COLUMNS = {
-    "cell_id": ("cell_id",),
+    "cell_id": ("cell_id", "cell_barcode", "spatial_id", "barcode"),
     "sequence_id": ("sequence_id",),
     "locus": ("locus",),
     "v_call": ("v_call",),
@@ -211,7 +211,10 @@ RECEPTOR_FORMATS: dict[str, ReceptorFormat] = {
             "*_airr.tsv / *_barcode_airr.tsv, MiXCR exportAirr, Dandelion, scirpy write_airr, BD Rhapsody AIRR, "
             "StereoIR, LongAIRR)",
             requires=("v_call", "j_call"),
-            any_of=[("junction_aa", "junction", "cdr3_aa", "cdr3"), ("sequence_id", "cell_id")],
+            any_of=[
+                ("junction_aa", "junction", "cdr3_aa", "cdr3"),
+                ("sequence_id", "cell_id", "cell_barcode", "spatial_id", "barcode"),
+            ],
             excludes=("V_CALL", "v_gene", "Chain_Type"),
             columns=_AIRR_COLUMNS,
             counts={"consensus_count": "reads", "duplicate_count": "reads", "umi_count": "umis"},

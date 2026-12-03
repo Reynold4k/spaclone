@@ -581,7 +581,18 @@ def shm(
         )
         missing = [c for c in need if c not in work.columns]
         if missing:
-            raise KeyError(f"shm: column(s) {missing} not in the table")
+            hints = []
+            for mc in ("v_alignment_mixcr", "allVAlignments"):
+                if mc in work.columns:
+                    hints.append(f"pass mixcr_alignment={mc!r} for MiXCR V alignments")
+                    break
+            if {"sequence_alignment", "germline_alignment"} <= set(work.columns):
+                hints.append(
+                    "pass sequence_alignment='sequence_alignment', germline_alignment='germline_alignment' "
+                    "(with region=(1, 312) for IMGT-gapped V)"
+                )
+            suffix = f" ({'; or '.join(hints)})" if hints else ""
+            raise KeyError(f"shm: column(s) {missing} not in the table{suffix}")
         al, mm = count_mismatches(
             work[sequence_alignment],
             work[germline_alignment],
@@ -630,8 +641,28 @@ def shm(
                 work[j_sequence_alignment], work[j_germline_alignment], skip_ambiguous=skip_ambiguous
             )
             al, mm = al + al_j, mm + mm_j
-    min_reads, min_reads_rule = _auto_min_reads(min_reads, work)
-    reads = _reads(work, reads_key, min_reads)
+    eff_reads_key = reads_key
+    if (
+        min_reads == "auto"
+        and reads_key == S.READS
+        and "umi_count" in work.columns
+        and (
+            reads_key not in work.columns
+            or not np.isfinite(pd.to_numeric(work[reads_key], errors="coerce").to_numpy(dtype=float)).any()
+        )
+        and np.isfinite(pd.to_numeric(work["umi_count"], errors="coerce").to_numpy(dtype=float)).any()
+    ):
+        from spaclone.bcr.workflow import _ONE_UNIT_LEVELS, _record_level
+
+        lvl = _record_level(None, work)
+        if lvl in _ONE_UNIT_LEVELS:
+            eff_reads_key = "umi_count"
+            min_reads, min_reads_rule = 1, f"auto: 1 UMI (reader level {lvl!r}; {reads_key!r} absent/NaN)"
+        else:
+            min_reads, min_reads_rule = _auto_min_reads(min_reads, work)
+    else:
+        min_reads, min_reads_rule = _auto_min_reads(min_reads, work)
+    reads = _reads(work, eff_reads_key, min_reads)
     passes = (reads >= min_reads) & (al >= min_aligned_nt)
     if max_indels is not None and n_indels is not None:
         passes &= n_indels <= int(max_indels)
@@ -649,7 +680,7 @@ def shm(
             min_aligned_nt=min_aligned_nt,
             fallback=baseline_fallback,
             v_key=v_key,
-            reads_key=reads_key,
+            reads_key=eff_reads_key,
             isotype_key=isotype_key,
             c_key=c_key,
         )
@@ -736,11 +767,22 @@ def _none_evaluable(
 ) -> SHMWarning:
     """The warning when :func:`shm` finds no evaluable record: why, and what to change (``.reasons``: the counts)."""
     n = len(reads)
-    few_reads, short = int((reads < min_reads).sum()), int((al < min_aligned_nt).sum())
+    missing_reads = int((~np.isfinite(reads)).sum())
+    few_reads = int((~(reads >= min_reads)).sum())
+    short = int((al < min_aligned_nt).sum())
     top = np.nanmax(reads) if np.isfinite(reads).any() else np.nan
-    parts = [f"{few_reads:,} below min_reads={min_reads:g} ({rule}; at most {top:g} reads per record)"]
+    if missing_reads > 0 and missing_reads == few_reads:
+        parts = [f"{missing_reads:,} with missing/NaN read counts (needed min_reads={min_reads:g}; {rule})"]
+        fixes = ["min_reads", "reads_key", "min_aligned_nt"]
+    elif missing_reads > 0:
+        parts = [
+            f"{few_reads:,} below/missing min_reads={min_reads:g} ({missing_reads:,} NaN; {rule}; at most {top:g} reads per record)"
+        ]
+        fixes = ["min_reads", "reads_key", "min_aligned_nt"]
+    else:
+        parts = [f"{few_reads:,} below min_reads={min_reads:g} ({rule}; at most {top:g} reads per record)"]
+        fixes = ["min_reads", "min_aligned_nt"]
     parts.append(f"{short:,} with fewer than min_aligned_nt={min_aligned_nt} aligned V nucleotides")
-    fixes = ["min_reads", "min_aligned_nt"]
     if max_indels is not None and n_indels is not None:
         bad_ind = int((n_indels > int(max_indels)).sum())
         if bad_ind:

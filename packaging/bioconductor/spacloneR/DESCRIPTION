@@ -1,0 +1,40 @@
+Package: spacloneR
+Title: Spatial BCR and TCR Analysis via spaclone and basilisk
+Version: 0.99.0
+Authors@R:
+    person(
+        given = "Chen",
+        family = "Zhu",
+        email = "103236530+Reynold4k@users.noreply.github.com",
+        role = c("aut", "cre")
+    )
+Description: Bioconductor interface to the Python package spaclone for spatial
+    B-cell receptor (BCR) and T-cell receptor (TCR) repertoire analysis.
+    Provides calibrated location-trust permutation tests, chemistry-adaptive
+    short-read and long-read preprocessing (R2C2 ONT, 1D ONT, PacBio HiFi),
+    class-switch recombination (CSR) and somatic hypermutation (SHM) spatial
+    hotspots, and bridges between SpatialExperiment objects and spaclone via
+    a basilisk-managed Python environment.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Depends:
+    R (>= 4.4)
+Imports:
+    basilisk,
+    methods,
+    reticulate,
+    S4Vectors,
+    SingleCellExperiment,
+    SpatialExperiment,
+    SummarizedExperiment
+Suggests:
+    BiocStyle,
+    knitr,
+    rmarkdown,
+    testthat (>= 3.0.0)
+VignetteBuilder: knitr
+StagedInstall: no
+biocViews: Spatial, SingleCell, ImmunoOncology, Transcriptomics, Software
+URL: https://github.com/Reynold4k/spaclone
+BugReports: https://github.com/Reynold4k/spaclone/issues
+RoxygenNote: 7.3.2

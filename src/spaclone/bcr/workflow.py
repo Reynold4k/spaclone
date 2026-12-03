@@ -508,8 +508,8 @@ def _legacy_t7_nulls(mark: np.ndarray, classes: np.ndarray, n_perm: int, gen: np
     return raw, iso
 
 
-#: Record levels (the reader's ``meta["level"]``) at which every record is one UMI molecule, sequencing read, or spot consensus.
-_ONE_UNIT_LEVELS = ("molecule", "read", "spot_consensus")
+#: Record levels (the reader's ``meta["level"]``) at which every record is one UMI molecule, sequencing read, spot consensus, or clone-spot entry.
+_ONE_UNIT_LEVELS = ("molecule", "read", "spot_consensus", "clone_spot")
 _MIXCR_V = "v_alignment_mixcr"
 
 

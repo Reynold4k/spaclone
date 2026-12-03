@@ -50,8 +50,8 @@ def test_visium_hd_bins_are_8_um_apart(tmp_path):
     xy = a.obsm["spatial"] * sx
     o = a.obs.assign(x=xy[:, 0], y=xy[:, 1]).sort_values(["array_row", "array_col"])
     same_row = o.groupby("array_row").filter(lambda g: len(g) > 1)
-    d = same_row.groupby("array_row").apply(lambda g: np.diff(g.x.to_numpy()) / np.diff(g.array_col.to_numpy()))
-    assert np.allclose(np.abs(np.concatenate(d.to_list())), 8.0, rtol=1e-3)
+    d = [np.diff(g["x"].to_numpy()) / np.diff(g["array_col"].to_numpy()) for _, g in same_row.groupby("array_row")]
+    assert np.allclose(np.abs(np.concatenate(d)), 8.0, rtol=1e-3)
     for b in ("square_002um", "square_008um"):
         (tmp_path / "outs" / "binned_outputs" / b).mkdir(parents=True)
     with pytest.raises(ValueError, match="binned_outputs"):  # several bin sizes: the user picks one

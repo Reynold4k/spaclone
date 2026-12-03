@@ -45,7 +45,7 @@ PACKAGES = [
             ("What is this file?", ["sniff"]),
             ("Receptor tables of any tool", ["receptors", "airr"]),
             ("Spatial expression sources", ["gexio"]),
-            ("Technology readers", ["airspace", "mixcr", "cellcalls"]),
+            ("Technology readers", ["airspace", "mixcr", "spatial_vdj", "cellcalls"]),
             ("Stereo-seq molecule-level inputs", ["stereo"]),
             ("Cell-type labels and barcodes", ["annotations", "barcodes"]),
             ("Format registry", ["formats"]),

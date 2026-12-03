@@ -73,6 +73,7 @@ def _script(path: Path, body: str) -> Path:
     return path
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX #!/bin/sh test scripts")
 def test_external_tools_and_r_packages(tmp_path, monkeypatch):
     bin_ = tmp_path / "bin"
     bin_.mkdir()

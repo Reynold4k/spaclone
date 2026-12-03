@@ -19,6 +19,7 @@ Zhan et al. 2026, doi:10.1038/s41467-026-75405-x (Stereo-XCR-seq LUAD, GEO GSE32
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -26,12 +27,13 @@ from typing import Any
 import anndata as ad
 import numpy as np
 import pandas as pd
+from scipy import sparse
 
 from spaclone import _schema as S
 from spaclone.io._container import SpatialAIR
 from spaclone.io.airr import DNB_UM, as_scale, exact_clone_ids, finish, map_unique, str_values, unit_name
 
-__all__ = ["STEREO_XCR_LUAD_CALLS", "STEREO_XCR_LUAD_LOCI", "from_cell_calls"]
+__all__ = ["STEREO_XCR_LUAD_CALLS", "STEREO_XCR_LUAD_LOCI", "from_cell_calls", "from_gene_probes"]
 
 logger = logging.getLogger("spaclone")
 
@@ -258,4 +260,202 @@ def from_cell_calls(
         "level": "cell_call (no reads, UMIs or molecule positions)",
     }
     logger.info("from_cell_calls: %d calls on %d of %d cells", len(air), meta["n_cells_with_call"], n_cells)
+    return finish(air, gex, meta)
+
+
+_V_GENE_RE = re.compile(r"^(TRAV|TRBV|TRGV|TRDV|IGHV|IGKV|IGLV)\d", re.IGNORECASE)
+_PROBE_NOTE = (
+    "targeted V-gene expression probes (no CDR3/junction sequence): clone_id groups cells by expressed V segment "
+    "(locus|||v_call), not true clonotype identity; use weight='records' in tl.gene_usage() and use for V-gene "
+    "spatial enrichment, T/B-cell co-localisation and niche tests rather than CDR3 clonal-sharing or SHM analyses"
+)
+
+
+def from_gene_probes(
+    source: ad.AnnData | str | Path,
+    *,
+    loci: Sequence[str] | None = None,
+    min_counts: float = 1.0,
+    dominant_only: bool = False,
+    unit_um: float | tuple[float, float] | str = "auto",
+    spatial_key: str = "auto",
+    cell_type_key: str | None = None,
+    keep_x: bool = True,
+    library_id: str | None = None,
+    technology: str = "in-situ V-gene probes",
+) -> SpatialAIR:
+    """Build a :class:`~spaclone.io.SpatialAIR` from targeted TCR/BCR V-gene expression probes (e.g. 10x Xenium).
+
+    In-situ panels such as 10x Xenium TCR add-on assays (e.g. GEO ``GSE306852``) quantify dozens of ``TRAV`` / ``TRBV``
+    (or ``IGHV`` / ``IGKV`` / ``IGLV``) probes directly inside the spatial gene-expression matrix rather than
+    sequencing CDR3 junctions. This helper extracts every cell's detected V-gene probe counts into a ``SpatialAIR`` so
+    spatial enrichment, region tests, niche profiles and visualisations run through the standard spaclone API.
+
+    Parameters
+    ----------
+    source
+        AnnData, ``.h5ad``, or a Xenium / Space Ranger folder (loaded via :func:`spaclone.io.read_gex`).
+    loci
+        Keep only these receptor loci (e.g. ``("TRA", "TRB")``). ``None`` keeps all detected V-segment loci.
+    min_counts
+        Minimum probe count per ``(cell, V-gene)`` to emit a record (default ``1``).
+    dominant_only
+        If ``True``, keep only the highest-count V gene per ``(cell, locus)`` (ties broken deterministically by gene
+        order).
+    unit_um
+        Micrometres per coordinate unit, or ``"auto"`` (automatic for Xenium centroids in µm, Space Ranger, Stereo-seq).
+    spatial_key
+        Coordinate source in ``adata`` (default ``"auto"``).
+    cell_type_key
+        Optional ``obs`` column copied to ``air["cell_type"]`` and ``gex.obs["cell_type"]``.
+    keep_x
+        Keep the full expression matrix in ``gex`` (``False`` keeps ``obs`` and coordinates only).
+    library_id
+        Library label; defaults to folder / file stem.
+    technology
+        Free-text label stored in ``meta["technology"]``.
+
+    Returns
+    -------
+    SpatialAIR
+        ``air``: one row per ``(cell, V-gene)`` with ``spot_id``, ``x_um``, ``y_um``, ``locus``, ``v_call``,
+        ``clone_id`` (``locus|||v_call`` V-segment proxy), ``umi_count`` (probe counts) and ``library_id``.
+        ``meta["level"] = "v_gene_probe"`` and ``meta["molecule_level"] = False``.
+    """
+    from spaclone.io.gexio import detect_unit, read_gex, source_coordinates
+
+    if isinstance(source, ad.AnnData):
+        adata, gex_info = source, {"format": "anndata", "evidence": ["AnnData object"], "file": None}
+        src_path: Path | None = None
+    else:
+        src_path = Path(source)
+        adata, gex_info = read_gex(src_path)
+
+    if not adata.obs_names.is_unique:
+        raise ValueError(
+            "from_gene_probes: obs_names are not unique; make cell IDs unique (e.g. adata.obs_names_make_unique()) "
+            "before calling from_gene_probes"
+        )
+    xy_src, coord_src, _ = source_coordinates(adata, spatial_key=spatial_key)
+    if unit_um == "auto":
+        sx, sy, uname, rule = detect_unit(adata, xy_src, coordinates_from=coord_src)
+    else:
+        sx, sy = as_scale(unit_um)
+        uname, rule = unit_name(sx, sy), f"given: unit_um={unit_um}"
+    xy_um = np.column_stack([xy_src[:, 0] * sx, xy_src[:, 1] * sy])
+
+    keep_loci = (
+        ({loci.upper()} if isinstance(loci, str) else {str(x).upper() for x in loci}) if loci is not None else None
+    )
+    var_names = [str(g) for g in adata.var_names]
+    v_idx: list[int] = []
+    v_genes: list[str] = []
+    v_loci: list[str] = []
+    for i, g in enumerate(var_names):
+        m = _V_GENE_RE.match(g)
+        if not m:
+            continue
+        loc = m.group(1).upper()[:3]
+        if keep_loci is not None and loc not in keep_loci:
+            continue
+        v_idx.append(i)
+        v_genes.append(g)
+        v_loci.append(loc)
+    if not v_idx:
+        raise ValueError(
+            f"from_gene_probes: no V-segment genes (TRAV/TRBV/TRGV/TRDV/IGHV/IGKV/IGLV*) found in var_names "
+            f"(loci={loci!r})"
+        )
+
+    X_sub = adata.X[:, v_idx]
+    X_coo = sparse.coo_matrix(X_sub) if not sparse.issparse(X_sub) else X_sub.tocoo()
+    mask = X_coo.data >= float(min_counts)
+    rows = X_coo.row[mask]
+    cols = X_coo.col[mask]
+    cnts = X_coo.data[mask].astype(float)
+
+    cell_ids = str_values(adata.obs_names)
+    lib = _library(src_path, adata.obs, library_id)
+    v_genes_arr = np.asarray(v_genes, dtype=object)
+    v_loci_arr = np.asarray(v_loci, dtype=object)
+
+    rec_loci = v_loci_arr[cols]
+    rec_v = v_genes_arr[cols]
+    air = pd.DataFrame(
+        {
+            S.SPOT: cell_ids[rows],
+            S.X: xy_um[rows, 0],
+            S.Y: xy_um[rows, 1],
+            S.LOCUS: rec_loci,
+            S.V_CALL: rec_v,
+            S.CLONE: np.asarray([f"{lo}|||{vg}" for lo, vg in zip(rec_loci, rec_v, strict=True)], dtype=object),
+            "umi_count": cnts,
+            S.READS: np.nan,
+            S.LIBRARY: lib[rows],
+            "_gene_idx": cols,
+        }
+    )
+    if dominant_only and len(air):
+        air = (
+            air.sort_values(["umi_count", "_gene_idx"], ascending=[False, True], kind="mergesort")
+            .drop_duplicates(subset=[S.SPOT, S.LOCUS], keep="first")
+            .reset_index(drop=True)
+        )
+    air = air.drop(columns=["_gene_idx"])
+    if cell_type_key is not None:
+        if cell_type_key not in adata.obs.columns:
+            raise KeyError(f"from_gene_probes: obs column {cell_type_key!r} not found")
+        ct_map = pd.Series(str_values(adata.obs[cell_type_key].to_numpy(dtype=object)), index=cell_ids)
+        air["cell_type"] = ct_map.loc[air[S.SPOT]].to_numpy(dtype=object)
+
+    obs = adata.obs.copy()
+    obs.index = pd.Index(cell_ids, dtype=str)
+    obs[S.LIBRARY] = lib
+    if cell_type_key is not None:
+        obs["cell_type"] = obs[cell_type_key].to_numpy()
+    if keep_x:
+        gex = ad.AnnData(
+            X=adata.X.copy() if sparse.issparse(adata.X) else np.asarray(adata.X).copy(),
+            obs=obs,
+            var=adata.var.copy(),
+            obsm={"spatial": xy_um},
+        )
+        gex.layers["counts"] = gex.X.copy()
+    else:
+        gex = ad.AnnData(obs=obs, obsm={"spatial": xy_um})
+    gex.uns = dict(adata.uns)
+    gex.uns["spaclone"] = {"um_per_unit": 1.0, "rule": rule}
+
+    meta: dict[str, Any] = {
+        "reader": "from_gene_probes",
+        "technology": technology,
+        "files": [str(src_path)] if src_path is not None else [],
+        "library_id": str(lib[0]) if len(lib) else str(library_id or "probes"),
+        "level": "v_gene_probe",
+        "molecule_level": False,
+        "note": _PROBE_NOTE,
+        "source_unit": uname,
+        "um_per_unit": sx if sx == sy else [sx, sy],
+        "unit_rule": rule,
+        "coordinates_from": coord_src,
+        "n_v_probes": len(v_genes),
+        "v_probes_by_locus": pd.Series(v_loci).value_counts().to_dict(),
+        "n_cells": int(adata.n_obs),
+        "n_cells_with_probe": int(air[S.SPOT].nunique()) if len(air) else 0,
+        "io": {
+            "reader": "from_gene_probes",
+            "gex": gex_info,
+            "coordinates": coord_src,
+            "um_per_unit": {"value": sx if sx == sy else [sx, sy], "rule": rule},
+            "level": "v_gene_probe (no CDR3 sequences)",
+        },
+    }
+    logger.info(
+        "from_gene_probes: %d V-gene probes across %d loci -> %d records on %d of %d cells",
+        len(v_genes),
+        len(meta["v_probes_by_locus"]),
+        len(air),
+        meta["n_cells_with_probe"],
+        meta["n_cells"],
+    )
     return finish(air, gex, meta)

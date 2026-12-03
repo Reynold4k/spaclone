@@ -22,6 +22,21 @@
 
 All coordinates are micrometres. Readers convert from each technology's native unit and record the factor.
 
+## Short-read vs long-read preprocessing
+
+Receptor sequencing chemistry determines which preprocessing path you should run before calling somatic hypermutation
+(`bcr.shm`) or reconstructing lineage trees:
+
+- **Short-read / assembled contigs** (Illumina paired-end, 10x Cell Ranger V(D)J, TRUST4, SR-SpatialVDJ, Stereo-XCR-seq):
+  per-base accuracy is high (~Q30), so standard sequence filtering (`pp.filter_valid`, `pp.filter_records`), clone assignment
+  (`pp.define_clones`) and locus merging (`pp.merge_loci`) apply directly.
+- **Long-read spatial libraries** (Oxford Nanopore R2C2, unpolished 1D ONT, PacBio HiFi): full-length reads recover V(D)J
+  plus constant-region isotypes on a single molecule, but exhibit sparse per-UMI read depth (93–98% single-read UMIs in
+  R2C2 bead capture), hidden FR1–FR3 frameshifts/stops, homopolymer indels, 5′/chimeric artefacts and unannotated
+  strain/donor germline SNPs. Use {func}`~spaclone.pp.preprocess_long_read` with the matching chemistry preset
+  (`technology="r2c2"`, `"ont"`, or `"pacbio_hifi"`) and {func}`~spaclone.bcr.build_longread_trees`. See
+  {doc}`tutorials/10_shortread_vs_longread_preprocessing` for a live side-by-side comparison on real datasets.
+
 ## Null designs
 
 Every test in spaclone compares an observed statistic with the same statistic on randomised data. The randomisation

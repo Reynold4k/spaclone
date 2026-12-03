@@ -99,7 +99,7 @@ any supported tool in one call; [`spaclone.io.sniff`](#spaclone.io.sniff) says w
 | [`read_gex`](#spaclone.io.read_gex) | Load a GEX source (any of `GEX_FORMATS`) as an AnnData with coordinates in source units. |
 | [`read_slideseq`](#spaclone.io.read_slideseq) | Read Slide-seq bead tables: `BeadLocationsForR.csv` (barcodes, xcoord, ycoord) + `MappedDGEForR.csv`. |
 | [`read_spaceranger`](#spaclone.io.read_spaceranger) | Read a Space Ranger Visium SD output folder or a Visium HD bin folder. |
-| [`read_xenium`](#spaclone.io.read_xenium) | Read a Xenium output folder: `cell_feature_matrix.h5` and `cells.parquet` (or `cells.csv.gz`). |
+| [`read_xenium`](#spaclone.io.read_xenium) | Read a Xenium output folder: `cell_feature_matrix.h5` and `cells.parquet[.gz]` (or `cells.csv.gz`). |
 | [`source_coordinates`](#spaclone.io.source_coordinates) | Coordinates of every unit in source units, where they came from, and the alternatives seen. |
 | [`GEX_FORMATS`](#spaclone.io.GEX_FORMATS) | Supported GEX sources: `gex_format=` value → description. |
 | [`SAW_BIN_SIZES`](#spaclone.io.SAW_BIN_SIZES) | Bin sizes (in DNB) of SAW / stereopy square bins; obs names that spell coordinates count as Stereo-seq ids only on one of these lattices. |
@@ -112,7 +112,9 @@ any supported tool in one call; [`spaclone.io.sniff`](#spaclone.io.sniff) says w
 | [`tissue_beads`](#spaclone.io.tissue_beads) | Tissue beads by the AIR-SPACE authors' rule. |
 | [`parse_mixcr_alignment`](#spaclone.io.parse_mixcr_alignment) | Parse MiXCR alignment strings (`allVAlignments`, `bestVAlignment`, ...) into SHM counts. |
 | [`read_stereo_xcr`](#spaclone.io.read_stereo_xcr) | Read a Stereo-XCR-seq per-read meta table (`*.meta.gz`, the public `out.meta.gz`, or a Parquet cache). |
+| [`read_spatial_vdj`](#spaclone.io.read_spatial_vdj) | Read a Spatial VDJ clonotype table + spot count matrix, optionally paired with spatial GEX. |
 | [`from_cell_calls`](#spaclone.io.from_cell_calls) | Build a receptor table from per-cell call columns of an AnnData. |
+| [`from_gene_probes`](#spaclone.io.from_gene_probes) | Build a `SpatialAIR` from targeted TCR/BCR V-gene expression probes (e.g. 10x Xenium). |
 | [`CURIO_UM`](#spaclone.io.CURIO_UM) | Micrometres per Curio bead coordinate unit, as used for AIR-SPACE (GSE286452). |
 | [`MIXCR_ALIGNMENT_FIELDS`](#spaclone.io.MIXCR_ALIGNMENT_FIELDS) | Columns of `parse_mixcr_alignment`, in order. |
 | [`STEREO_XCR_LUAD_CALLS`](#spaclone.io.STEREO_XCR_LUAD_CALLS) | Call columns of the Stereo-XCR-seq LUAD h5ad files (GEO GSE328481). |
@@ -1042,7 +1044,9 @@ Bridge to IgBLAST, Change-O, SHazaM and dowser round trips (programs installed s
       io.tissue_beads
       io.parse_mixcr_alignment
       io.read_stereo_xcr
+      io.read_spatial_vdj
       io.from_cell_calls
+      io.from_gene_probes
       io.CURIO_UM
       io.MIXCR_ALIGNMENT_FIELDS
       io.STEREO_XCR_LUAD_CALLS

@@ -54,7 +54,7 @@ When the evidence is not certain, it stops and tells you which argument to pass.
 
 | Your tool | Your file | spaclone detects | You must give |
 |---|---|---|---|
-| Any AIRR producer (IgBLAST `-outfmt 19`, Change-O / Immcantation, MiXCR `exportAirr`, Dandelion, scirpy `write_airr`, BD Rhapsody AIRR, StereoIR, LongAIRR) | AIRR Rearrangement TSV 1.x / 2.0 | format `airr`; `consensus_count` = reads, `duplicate_count` per AIRR schema, `umi_count` = UMIs | — |
+| Any AIRR producer (IgBLAST `-outfmt 19`, Change-O / Immcantation, MiXCR `exportAirr`, Dandelion, scirpy `write_airr`, BD Rhapsody AIRR, StereoIR, LongAIRR, SIRUP / RAD) | AIRR Rearrangement TSV 1.x / 2.0 | format `airr`; `cell_id` / `cell_barcode` / `spatial_id` / `barcode` (and SIRUP `<cluster>,<barcode>` in `sequence_id`); `consensus_count` = reads, `duplicate_count` per AIRR schema, `umi_count` = UMIs | — |
 | 10x Cell Ranger V(D)J 2.x – 9.x | `filtered_contig_annotations.csv`, `all_contig_annotations.csv` | `reads` = reads, `umis` = UMIs, `cdr3` = junction, `raw_clonotype_id` = clone | — |
 | 10x Cell Ranger | `all_contig_annotations.json` | genes from the annotations, `read_count`, `umi_count` | — |
 | 10x Cell Ranger 4+ | `airr_rearrangement.tsv` | writer: `consensus_count` = reads, `duplicate_count` = UMIs (checked against the CSV) | — |
@@ -76,10 +76,12 @@ When the evidence is not certain, it stops and tells you which argument to pass.
 | immunarch | `# Exported from immunarch` | recognised | `count_type=` for `Clones`; no barcodes |
 | VDJtools | `count freq cdr3nt cdr3aa v d j ...` | recognised | `count_type=`; no barcodes |
 | MiGEC / CdrBlast, MiTCR | clonotype tables | `Good events` = UMIs, `Good reads` = reads | no barcodes |
-| SPTCR-seq (GEO GSE238071) | per-section CSV | Visium barcodes, `expression` = UMIs, CDR3 without anchors | — |
+| SPTCR-seq (GEO GSE238071) | per-section CSV | Visium barcodes, `expression` = UMIs, anchor-less CDR3 (`cdr3_aa`; incomplete rows lacking CDR3 dropped with warning) | — |
+| Spatial VDJ (*Science* 2023; Zenodo 7961605) | MiXCR `*-clonotypes.tsv` + `*-umi-count.tsv` (LR PacBio HiFi) or `*_count_matrix.csv` (SR Illumina) | read with `spaclone.io.read_spatial_vdj(gex, clonotypes, count_matrix)`; detects both `spots × clones` and `clones × spots` orientations | `count_type="umis"` (LR) or `"reads"` (SR) |
 | Stereo-XCR-seq | MiXCR meta table / public `out.meta.gz` | recognised | read with `spaclone.io.read_stereo_xcr` (own DNB coordinates) |
-| AIR-SPACE (GSE286452) | `*_ovp_clone_table.txt.gz` + bead h5ad | `spaclone.read(h5ad, table)` runs `read_airspace`; where `receptor_type` is "NA" (the TRG reads of the GEO tables), the locus comes from the V, J or C call | — |
+| AIR-SPACE (GSE286452) | `*_ovp_clone_table.txt.gz` + bead h5ad | `spaclone.read(h5ad, table)` runs `read_airspace`; for long-read SHM/lineages pass `collapse=None, long_read_qc=True` and `pp.preprocess_long_read(..., technology="r2c2")` (see {doc}`tutorials/10_shortread_vs_longread_preprocessing`) | — |
 | Stereo-XCR-seq LUAD (GSE328481) | cell h5ad with `IGHcdr3aa`, ... | `spaclone.read(h5ad)` runs `from_cell_calls` | — |
+| 10x Xenium / GeoMx targeted V-gene probes (e.g. GEO GSE306852) | Xenium output folder or AnnData with `TRAV*` / `TRBV*` / `IGHV*` genes | `spaclone.io.from_gene_probes(folder)` extracts per-cell V-gene probe counts (`level="v_gene_probe"`, no CDR3) | — |
 | Anything else | any delimited table | — | `format="custom", columns={"cell_id": ..., "junction_aa": ..., "v_call": ...}` |
 
 Bulk tables (no cell or spot barcode) are read by `spaclone.io.read_receptors`, but cannot be placed on spots.
@@ -88,14 +90,14 @@ Bulk tables (no cell or spot barcode) are read by `spaclone.io.read_receptors`, 
 
 | Your tool | Your file | spaclone detects | You must give |
 |---|---|---|---|
-| Space Ranger (Visium SD) 1.x – 3.x | `outs/` folder (`filtered_feature_bc_matrix.h5`, `spatial/tissue_positions_list.csv` or `tissue_positions.csv`) | full-resolution pixels; µm per pixel measured on the 100 µm spot array | — |
+| Space Ranger (Visium SD) 1.x – 3.x | `outs/` folder (`filtered_feature_bc_matrix.h5` or `raw_feature_bc_matrix.h5`, `spatial/tissue_positions_list.csv` or `tissue_positions.csv`) | full-resolution pixels; µm per pixel measured on the 100 µm spot array; raw-only folders filter to `in_tissue == True` automatically | — |
 | Space Ranger (Visium HD) | `binned_outputs/square_008um/` (parquet positions) | `microns_per_pixel` | pick one bin folder (an `outs/` with several bins raises) |
 | scanpy / squidpy | Visium `.h5ad` (`uns["spatial"]` scale factors, `array_row` / `array_col`) | as Space Ranger | — |
 | SAW / stereopy | `.h5ad` (`uns["bin_type"]`, `uns["resolution"]`) | DNB, resolution nm | — |
 | SAW | `.gef` (square bins), `.cellbin.gef` | DNB (0.5 µm), stereopy packed ids | `bin_size=` for square bins |
 | SAW | `.gem` / `.gem.gz` (with or without `CellID`) | DNB (0.5 µm) | `bin_size=` unless `CellID` |
 | StereoIR / TRUST4 on Stereo-seq | `.h5ad` with `x-y` obs names on a bin lattice | DNB (0.5 µm) | — |
-| Xenium | output folder (`cell_feature_matrix.h5`, `cells.parquet` or `cells.csv.gz`) | centroids in µm, controls dropped | — |
+| Xenium | output folder (`cell_feature_matrix.h5`, `cells.parquet`, `cells.parquet.gz`, or `cells.csv.gz`) | centroids in µm, controls dropped | — |
 | SpatialData | `.zarr` or object with one table | the table | `unit_um=` unless a rule above applies |
 | Seurat | `.rds` | recognised | convert to `.h5ad` (the error prints the snippet) |
 | Slide-seq | `BeadLocationsForR.csv` + `MappedDGEForR.csv` | bead pixels | `unit_um=` (Slide-seqV2 papers: 0.65) |

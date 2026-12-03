@@ -5,13 +5,13 @@
 
 spaclone has no paper. Please cite the version you used:
 
-> Zhu, C. spaclone (version 1.0.0). https://github.com/Reynold4k/spaclone
+> Zhu, C. spaclone (version 1.3.0). https://github.com/Reynold4k/spaclone
 
 ```bibtex
 @software{spaclone,
   author  = {Zhu, Chen},
   title   = {spaclone},
-  version = {1.0.0},
+  version = {1.3.0},
   year    = {2026},
   url     = {https://github.com/Reynold4k/spaclone}
 }
@@ -55,7 +55,17 @@ CITATION.cff.
 
 - The receptor tables that {mod}`spaclone.io` reads come from other programs. Cite the program that produced your
   data, for example TRUST4 ([Song et al. 2021](https://doi.org/10.1038/s41592-021-01142-2)), MiXCR
-  ([Bolotin et al. 2015](https://doi.org/10.1038/nmeth.3364)) or 10x Genomics Cell Ranger.
+  ([Bolotin et al. 2015](https://doi.org/10.1038/nmeth.3364)), 10x Genomics Cell Ranger, or long-read pipelines such as
+  SIRUP ([Melton et al. 2026](https://doi.org/10.64898/2026.11.28.768937)), LongAIRR
+  ([Schuck et al. 2026](https://doi.org/10.64898/2026.06.22.733709)) and `longread_umi`
+  ([Karst et al. 2021](https://doi.org/10.1038/s41592-020-01041-y)).
+- Public spatial VDJ datasets demonstrated in Tutorials 10 and 11: AIR-SPACE
+  ([Jiang et al. 2026](https://doi.org/10.1073/pnas.2504742123), GEO `GSE286452`), Spatial VDJ
+  ([Engblom et al. 2023](https://doi.org/10.1126/science.adf8486), Zenodo `10.5281/zenodo.7961605`), SIRUP / spAIRR-seq
+  ([Melton et al. 2026](https://doi.org/10.64898/2026.11.28.768937)), SPTCR-seq
+  ([Benotmane / Ravi et al. 2023](https://doi.org/10.1038/s41467-023-41573-z), GEO `GSE238071`), Stereo-XCR-seq
+  ([Zhan et al. 2026](https://doi.org/10.1038/s41467-026-75405-x), GEO `GSE328481`), Xenium Spatial TCR (GEO
+  `GSE306852`), and Slide-TCR-seq ([Liu et al. 2022](https://doi.org/10.1038/s41587-022-01328-9)).
 - IgBLAST databases built from IMGT germlines (`--references` of the install script): cite IMGT
   ([Lefranc et al. 2015](https://doi.org/10.1093/nar/gku1056)). IMGT data are distributed under IMGT's own terms
   (CC BY-NC-ND 4.0), so spaclone does not ship them.

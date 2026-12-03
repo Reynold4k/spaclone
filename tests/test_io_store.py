@@ -41,7 +41,7 @@ def test_write_read_round_trip(tmp_path):
     assert back.air.attrs == sp.air.attrs
     np.testing.assert_allclose(back.gex.X, sp.gex.X)
     np.testing.assert_allclose(back.gex.obsm["spatial"], sp.gex.obsm["spatial"])
-    assert back.meta == {"technology": "toy", "factor_um": 0.5, "path": "/x/y", "n": 3}
+    assert back.meta == {"technology": "toy", "factor_um": 0.5, "path": str(Path("/x/y")), "n": 3}
 
 
 def test_table_only_overwrite_and_errors(tmp_path):

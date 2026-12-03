@@ -17,6 +17,7 @@ from .interop import *  # noqa: F403
 from .mixcr import *  # noqa: F403
 from .receptors import *  # noqa: F403
 from .sniff import *  # noqa: F403
+from .spatial_vdj import *  # noqa: F403
 from .stereo import *  # noqa: F403
 from .store import *  # noqa: F403
 

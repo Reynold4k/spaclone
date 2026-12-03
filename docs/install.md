@@ -48,6 +48,14 @@ is the core. The extras come from pip in the same environment, for example `pip 
 replaces a few of conda's packages, scanpy among them, with the versions the extras need). For IgBLAST, IgPhyML and
 the R packages in one environment, see [below](#everything-with-igblast-and-r-conda).
 
+## With R / Bioconductor (`spacloneR`)
+
+Because Bioconductor distributes R packages, the repository includes a ready-to-submit R/`basilisk` wrapper package
+(`packaging/bioconductor/spacloneR/`) bridging `SpatialExperiment` and `SingleCellExperiment` objects to `spaclone`
+v1.3.0 (`spacloneRun`, `spaclonePreprocessLongRead`, `spacloneReadSpatialVDJ`, `spacloneFromSpatialExperiment`).
+See `packaging/PUBLISHING.md` for the PyPI release, Bioconda recipe (`packaging/bioconda/meta.yaml`), and Bioconductor
+`BiocCheck` / `Bioconductor/Contributions` submission steps.
+
 ## Run the tutorials
 
 The tutorials are Jupyter notebooks. Each one names the extras it needs in its first cell;

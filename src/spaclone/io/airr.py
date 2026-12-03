@@ -782,18 +782,47 @@ def _assemble(
         clone = str_values(df[clone_col])
         clone_rule = f"column {clone_col!r}"
     else:
-        clone = exact_clone_ids(air[S.LOCUS], air[S.V_CALL], air[S.J_CALL], air[S.JUNCTION_AA])
-        clone_rule = "exact: locus|V gene|J gene|junction_aa"
+        aa_col = S.JUNCTION_AA if S.JUNCTION_AA in df.columns else ("cdr3_aa" if "cdr3_aa" in df.columns else None)
+        aa_vals = (
+            air[S.JUNCTION_AA]
+            if aa_col == S.JUNCTION_AA
+            else (str_values(df["cdr3_aa"]) if aa_col == "cdr3_aa" else air[S.JUNCTION_AA])
+        )
+        clone = exact_clone_ids(air[S.LOCUS], air[S.V_CALL], air[S.J_CALL], aa_vals)
+        clone_rule = f"exact: locus|V gene|J gene|{aa_col or S.JUNCTION_AA}"
+    n_dropped_no_clone = 0
     if pd.isna(clone).any():
-        why = (
-            f"column {clone_col!r} has empty values"
-            if clone_col is not None
-            else ("the table has no junction_aa column" if "junction_aa" not in df.columns else "junction_aa is empty")
-        )
-        raise ValueError(
-            f"{int(pd.isna(clone).sum())} rows have no clone id ({why}; missing junction_aa or clone column: rename "
-            "the CDR3 amino-acid column to junction_aa, or pass clone_key=)"
-        )
+        n_miss = int(pd.isna(clone).sum())
+        if clone_col is None and 0 < n_miss < n:
+            warnings.warn(
+                f"{n_miss:,} of {n:,} records have empty {aa_col or S.JUNCTION_AA} (no clone id) and were dropped",
+                SpacloneWarning,
+                stacklevel=2,
+            )
+            ok = ~pd.isna(clone)
+            air = air.loc[ok].reset_index(drop=True)
+            df = df.loc[ok].reset_index(drop=True)
+            spot = spot[ok]
+            xs, ys = xs[ok], ys[ok]
+            lib_col = lib_col[ok]
+            if in_tissue is not None:
+                in_tissue = in_tissue[ok]
+            clone = clone[ok]
+            n_dropped_no_clone = n_miss
+        else:
+            why = (
+                f"column {clone_col!r} has empty values"
+                if clone_col is not None
+                else (
+                    "the table has no junction_aa column (or cdr3_aa)"
+                    if (S.JUNCTION_AA not in df.columns and "cdr3_aa" not in df.columns)
+                    else f"{aa_col or S.JUNCTION_AA} is empty"
+                )
+            )
+            raise ValueError(
+                f"{n_miss} rows have no clone id ({why}; missing junction_aa or clone column: rename "
+                "the CDR3 amino-acid column to junction_aa, or pass clone_key=)"
+            )
     air[S.CLONE] = clone
     air[S.LIBRARY] = lib_col
     air["x_src"], air["y_src"] = xs, ys
@@ -807,9 +836,13 @@ def _assemble(
     if "clone_id" in df.columns and clone_col != "clone_id":
         air["clone_id_airr"] = str_values(df["clone_id"])
     skip = set(AIRR_DEFAULT) | set(col_coords or ()) | {c for c in (spot_key, clone_key) if c}
-    for c in df.columns:
-        if c not in air.columns and (c not in skip or (c in ("umi_count", "duplicate_count") and c != reads_from)):
-            air[c] = df[c].to_numpy()
+    extra_cols = {
+        c: df[c].to_numpy()
+        for c in df.columns
+        if c not in air.columns and (c not in skip or (c in ("umi_count", "duplicate_count") and c != reads_from))
+    }
+    if extra_cols:
+        air = pd.concat([air, pd.DataFrame(extra_cols, index=air.index)], axis=1)
     has_umi = bool("umi" in df.columns and df["umi"].notna().any())
     meta: dict[str, Any] = {
         "reader": "read_airr",
@@ -828,6 +861,7 @@ def _assemble(
         "has_productive": "productive" in df.columns,
         "n_rows_read": int(n_in),
         "n_records_unpositioned": n_unplaced,
+        "n_records_dropped_no_clone": n_dropped_no_clone,
     }
     gex = None
     if labels is not None or pos is not None:

@@ -350,7 +350,10 @@ def run(
             rf_kw = {"rng": step_rng("filter:read_floor"), "n_perm": int(n_perm)}
             if pair:
                 rf_kw.update(locus=pair[0], partner_locus=pair[1])
-        kw = {"valid_junction": True, "productive": True, "min_reads": min_reads, "on_tissue": on_tissue}
+        has_junction = S.JUNCTION_AA in air.columns and bool(air[S.JUNCTION_AA].notna().any())
+        kw = {"valid_junction": has_junction, "productive": True, "min_reads": min_reads, "on_tissue": on_tissue}
+        if not has_junction and "valid_junction" not in opts.get("filter", {}):
+            note("filter: valid_junction skipped (no junction_aa values; e.g. V-gene probes or anchor-less cdr3_aa)")
         kw.update(opts.get("filter", {}))
         kw.setdefault("read_floor_kwargs", rf_kw)
         fr = attempt("filter", lambda: pp.filter_records(air, **kw))
@@ -883,9 +886,15 @@ def _no_records_message(air: pd.DataFrame, filt: pd.DataFrame | None, min_reads:
         removed = (
             "; removed: " + ", ".join(f"{r.rule} {int(r.removed):,}" for r in steps.itertuples()) if len(steps) else ""
         )
+    hint = (
+        "Lower min_reads=, pass options={'filter': {'valid_junction': False}} for anchor-less CDR3/probe tables, "
+        "or check the input"
+        if "valid junction" in removed
+        else "Lower min_reads= or check the input"
+    )
     return (
         f"spaclone.run: no record passed the filters (min_reads={min_reads!r}, on_tissue={on_tissue!r}, valid "
-        f"junction, productive): {len(air):,} records in, 0 left{removed}. Lower min_reads= or check the input"
+        f"junction, productive): {len(air):,} records in, 0 left{removed}. {hint}"
     )
 
 

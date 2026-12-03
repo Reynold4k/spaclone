@@ -68,6 +68,7 @@ _CODON = {
     )
 }
 _ADAPTIVE = re.compile(r"^(TCR|IG)([ABGDHKL])([VDJC])(\d+)(?:-(\d+))?(\*\d+)?$")
+_SIRUP_SEQID = re.compile(r"^[^,\s]+,([ACGTacgt]{10,}(?:-\d+)?)$")
 _PATH_LIKE = (str, Path)
 
 
@@ -370,13 +371,30 @@ def _standardise(
     io["n_records_without_locus"] = int(pd.isna(out["locus"]).sum())
     if "productive" in out:
         io["productive"] = f"column {mapping['productive']!r} (T/F, True/False, 1/0, In/Out/Stop; others unknown)"
+    # SIRUP consensus AIRR tables encode "<cluster>,<spatial_barcode>" in sequence_id without a populated cell_id column
+    if (
+        fmt.name == "airr"
+        and ("cell_id" not in out.columns or out["cell_id"].isna().all())
+        and "sequence_id" in out.columns
+        and "cc_bc_umi" in df.columns
+    ):
+        seq_ids = pd.Series(out["sequence_id"].to_numpy(dtype=object))
+        non_null = seq_ids.dropna().astype(str)
+        if len(non_null):
+            extracted = non_null.str.extract(_SIRUP_SEQID)[0]
+            if float(extracted.notna().mean()) >= 0.8:
+                out["cell_id"] = seq_ids.astype("string").str.extract(_SIRUP_SEQID)[0].to_numpy(dtype=object)
+                io["columns"]["cell_id"] = "sequence_id (SIRUP '<cluster>,<barcode>')"
     # remaining source columns keep their names (a name that is also a canonical field gets a suffix)
     used = set(mapping.values()) | set(cnt_assign.values())
+    extra: dict[str, Any] = {}
     for c in df.columns:
         if c in used or c == "" or str(c).startswith("_col"):
             continue
         name = f"{c}_src" if c in CANONICAL_FIELDS or c in out.columns else c
-        out[name] = df[c].to_numpy(dtype=object, na_value=np.nan)
+        extra[name] = df[c].to_numpy(dtype=object, na_value=np.nan)
+    if extra:
+        out = pd.concat([out, pd.DataFrame(extra, index=out.index)], axis=1)
     order = [c for c in CANONICAL_FIELDS if c in out.columns]
     out = out[order + [c for c in out.columns if c not in order]]
     io["n_records"] = int(n)

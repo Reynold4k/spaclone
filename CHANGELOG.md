@@ -47,6 +47,23 @@ versions follow [semantic versioning](https://semver.org/).
   `2.40%` Mock IgM).
 - **Interactive layout stability (`pl.interactive`).** Populated figure notes, legend, and selection panels prior to
   initial `Figure.layout()` in `engine.js`, preventing a WebKit footer-height shift between initial render and zoom reset.
+- **Multi-platform public spatial VDJ readers & real-world IO hardening (`spaclone.io`).** Tested end-to-end across six
+  open-access public spatial BCR/TCR datasets (AIR-SPACE R2C2, Spatial VDJ PacBio HiFi LR & Illumina SR Human Tonsil &
+  Breast Cancer, SIRUP 1D ONT MG Thymus, SPTCR-seq ONT GBM, Stereo-XCR-seq LUAD, and Xenium Kidney TRV probes):
+  - Added `io.read_spatial_vdj` supporting paired MiXCR clonotype tables + wide `spots × clones` (LR-SpatialVDJ) or
+    `clones × spots` (SR-SpatialVDJ) count matrices.
+  - Added `io.from_gene_probes` for targeted in-situ V-gene expression panels (e.g. 10x Xenium TCR `GSE306852`).
+  - Hardened `io.read_xenium` and `io.gex_format` for GEO-gzipped `*cells.parquet.gz`, `io.read_spaceranger` for
+    raw-only Space Ranger folders (automatically filtering `raw_feature_bc_matrix.h5` to `in_tissue == True`),
+    `io.read_receptors` / `io.read` for AIRR spatial barcode aliases (`cell_barcode`, `spatial_id`, `barcode`), SIRUP
+    `<cluster>,<barcode>` `sequence_id` extraction, fragmented-DataFrame `PerformanceWarning` elimination, and
+    SPTCR-seq / BD Rhapsody anchor-less `cdr3_aa` tables with partial missing CDR3 rows.
+  - Added actionable column hints in `bcr.shm` when MiXCR (`v_alignment_mixcr` / `allVAlignments`) or full AIRR
+    (`sequence_alignment` / `germline_alignment`) columns are present.
+- **User-friendly tutorials (`docs/tutorials`).** Added executed tutorials `10_shortread_vs_longread_preprocessing`
+  (short-read vs R2C2 / 1D ONT / PacBio HiFi decision matrix, live negative-control comparisons, and 4-method landscape
+  table) and `11_public_spatial_vdj_atlas` (end-to-end cookbook across all six open public spatial BCR/TCR datasets plus
+  Slide-TCR-seq access notes), with a goal-oriented landing guide in `docs/tutorials/index.md`.
 
 ## 1.2.0 (2026-11-16)
 

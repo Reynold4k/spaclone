@@ -30,10 +30,12 @@ doi:10.1101/2024.11.07.622402 (stereopy).
 from __future__ import annotations
 
 import gzip
+import io as _io
 import json
 import logging
 import re
 import shutil
+import warnings
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -43,6 +45,8 @@ import h5py
 import numpy as np
 import pandas as pd
 from scipy import sparse
+
+from spaclone._utils import SpacloneWarning
 
 __all__ = [
     "GEX_FORMATS",
@@ -155,8 +159,10 @@ def gex_format(source: Any) -> tuple[str, list[str]]:
             return "visium_hd", [f"{mat.name} + spatial/tissue_positions.parquet (Visium HD bins)"]
         if mat is not None and _find(p / "spatial", "tissue_positions.csv", "tissue_positions_list.csv"):
             return "spaceranger", [f"{mat.name} + spatial/tissue_positions*.csv (Visium SD)"]
-        if _find(p, "*cell_feature_matrix.h5") and _find(p, "*cells.parquet", "*cells.csv.gz", "*cells.csv"):
-            return "xenium", ["cell_feature_matrix.h5 + cells.parquet / cells.csv.gz (Xenium)"]
+        if _find(p, "*cell_feature_matrix.h5") and _find(
+            p, "*cells.parquet", "*cells.parquet.gz", "*cells.csv.gz", "*cells.csv"
+        ):
+            return "xenium", ["cell_feature_matrix.h5 + cells.parquet[.gz] / cells.csv.gz (Xenium)"]
         if _find(p, "*BeadLocationsForR.csv*", "*bead_locations*", "*matched_bead_locations*"):
             return "slideseq", ["Slide-seq bead location table"]
         if (p / "outs").is_dir():
@@ -238,11 +244,17 @@ def read_10x_h5(path: str | Path, *, gex_only: bool = True) -> ad.AnnData:
         names = [b.decode() for b in f["name"][:]]
         ftype = [b.decode() for b in f["feature_type"][:]] if "feature_type" in f else ["Gene Expression"] * len(ids)
         attrs = {k: _plain(v) for k, v in h.attrs.items()}
-    var = pd.DataFrame({"gene_ids": ids, "feature_types": ftype}, index=pd.Index(names, dtype=str))
-    a = ad.AnnData(X=X.astype(np.float32), obs=pd.DataFrame(index=pd.Index(bcs, dtype=str)), var=var)
     if gex_only:
-        a = a[:, a.var["feature_types"].to_numpy() == "Gene Expression"].copy()
-    a.var_names_make_unique()
+        keep = np.asarray(ftype, dtype=object) == "Gene Expression"
+        X = X[:, keep]
+        ids = [v for v, k in zip(ids, keep, strict=True) if k]
+        names = [v for v, k in zip(names, keep, strict=True) if k]
+        ftype = [v for v, k in zip(ftype, keep, strict=True) if k]
+    var = pd.DataFrame(
+        {"gene_ids": ids, "feature_types": ftype},
+        index=ad.utils.make_index_unique(pd.Index(names, dtype=str)),
+    )
+    a = ad.AnnData(X=X.astype(np.float32), obs=pd.DataFrame(index=pd.Index(bcs, dtype=str)), var=var)
     a.uns["10x_h5"] = attrs
     return a
 
@@ -286,9 +298,21 @@ def read_spaceranger(path: str | Path, *, matrix: str = "filtered") -> ad.AnnDat
     p = Path(path)
     if (p / "outs").is_dir() and not (p / "spatial").is_dir():
         p = p / "outs"
+    if matrix not in ("filtered", "raw"):
+        raise ValueError(f"read_spaceranger: matrix must be 'filtered' or 'raw', got {matrix!r}")
     h5 = p / f"{matrix}_feature_bc_matrix.h5"
+    filter_raw_in_tissue = False
+    matrix_note = f"{matrix}_feature_bc_matrix.h5"
     if not h5.exists():
-        raise FileNotFoundError(f"{h5} not found (matrix='filtered' or 'raw')")
+        raw_h5 = p / "raw_feature_bc_matrix.h5"
+        if matrix == "filtered" and raw_h5.exists():
+            h5 = raw_h5
+            filter_raw_in_tissue = True
+            matrix_note = (
+                "raw_feature_bc_matrix.h5 (filtered to in_tissue == True; filtered_feature_bc_matrix.h5 absent)"
+            )
+        else:
+            raise FileNotFoundError(f"{h5} not found (matrix='filtered' or 'raw')")
     a = read_10x_h5(h5)
     pos, src = _positions(p)
     pos.index = pos.index.astype(str)
@@ -296,26 +320,46 @@ def read_spaceranger(path: str | Path, *, matrix: str = "filtered") -> ad.AnnDat
     if miss.any():
         raise ValueError(f"{int(miss.sum())} matrix barcodes are not in {src} (e.g. {str(a.obs_names[miss][0])!r})")
     pos = pos.loc[a.obs_names]
+    from spaclone.io.airr import to_bool
+
     for c in ("in_tissue", "array_row", "array_col"):
         if c in pos:
             a.obs[c] = pos[c].to_numpy()
-    a.obs["in_tissue"] = a.obs["in_tissue"].astype(bool)
+    if "in_tissue" in a.obs.columns:
+        a.obs["in_tissue"] = to_bool(a.obs["in_tissue"]).fillna(False).to_numpy(dtype=bool)
     a.obsm["spatial"] = pos[["pxl_col_in_fullres", "pxl_row_in_fullres"]].to_numpy(dtype=float)
+    if filter_raw_in_tissue:
+        if "in_tissue" not in a.obs.columns:
+            raise ValueError(
+                f"{p}: cannot filter raw_feature_bc_matrix.h5 to in_tissue spots because {src} has no 'in_tissue' "
+                "column; pass matrix='raw'"
+            )
+        in_t = a.obs["in_tissue"].to_numpy(dtype=bool)
+        if not in_t.any():
+            warnings.warn(
+                f"read_spaceranger: {p} fell back to raw_feature_bc_matrix.h5 and 0 spots have in_tissue == True; "
+                "returning 0 spots (pass matrix='raw' to keep off-tissue spots)",
+                SpacloneWarning,
+                stacklevel=2,
+            )
+        a = a[in_t].copy()
     sf_path = p / "spatial" / "scalefactors_json.json"
     sf = json.loads(sf_path.read_text()) if sf_path.exists() else {}
     libs = a.uns.get("10x_h5", {}).get("library_ids") or [p.name]
     lib = str(libs[0]) if isinstance(libs, list) else str(libs)
-    a.uns["spatial"] = {lib: {"scalefactors": sf, "metadata": {"source": str(p), "positions": src}}}
+    a.uns["spatial"] = {
+        lib: {"scalefactors": sf, "metadata": {"source": str(p), "positions": src, "matrix": matrix_note}}
+    }
     return a
 
 
 def read_xenium(path: str | Path) -> ad.AnnData:
-    """Read a Xenium output folder: ``cell_feature_matrix.h5`` and ``cells.parquet`` (or ``cells.csv.gz``).
+    """Read a Xenium output folder: ``cell_feature_matrix.h5`` and ``cells.parquet[.gz]`` (or ``cells.csv.gz``).
 
     Parameters
     ----------
     path
-        Xenium output folder (file names may carry a dataset prefix, as on the 10x download pages).
+        Xenium output folder (file names may carry a dataset prefix, as on the 10x download pages or GEO).
 
     Returns
     -------
@@ -326,13 +370,32 @@ def read_xenium(path: str | Path) -> ad.AnnData:
     """
     p = Path(path)
     h5 = _find(p, "cell_feature_matrix.h5", "*cell_feature_matrix.h5")
-    cells = _find(p, "cells.parquet", "*cells.parquet", "cells.csv.gz", "*cells.csv.gz", "*cells.csv")
+    cells = _find(
+        p,
+        "cells.parquet",
+        "*cells.parquet",
+        "cells.parquet.gz",
+        "*cells.parquet.gz",
+        "cells.csv.gz",
+        "*cells.csv.gz",
+        "*cells.csv",
+    )
     if h5 is None or cells is None:
-        raise FileNotFoundError(f"{p}: a Xenium folder needs cell_feature_matrix.h5 and cells.parquet / cells.csv.gz")
+        raise FileNotFoundError(
+            f"{p}: a Xenium folder needs cell_feature_matrix.h5 and cells.parquet[.gz] / cells.csv.gz"
+        )
     a = read_10x_h5(h5)
-    tab = pd.read_parquet(cells) if cells.suffix == ".parquet" else pd.read_csv(cells)
+    if cells.name.lower().endswith(".parquet.gz"):
+        with gzip.open(cells, "rb") as fh:
+            tab = pd.read_parquet(_io.BytesIO(fh.read()))
+    elif cells.suffix == ".parquet":
+        tab = pd.read_parquet(cells)
+    else:
+        tab = pd.read_csv(cells)
     tab["cell_id"] = tab["cell_id"].map(lambda v: v.decode() if isinstance(v, bytes) else str(v))
     tab = tab.set_index("cell_id")
+    if not tab.index.is_unique:
+        raise ValueError(f"{p}: duplicate cell_id values in {cells.name}")
     if not a.obs_names.isin(tab.index).all():
         raise ValueError(f"{p}: matrix barcodes and cell_id of {cells.name} differ")
     tab = tab.loc[a.obs_names]

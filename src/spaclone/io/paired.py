@@ -587,8 +587,19 @@ def read(
 
         tissue = to_bool(g.obs[tissue_key]).fillna(False).to_numpy(dtype=bool)
 
-    # ---- the receptor table (AIRR files keep the original reader path)
+    # ---- the receptor table (AIRR files keep the original reader path unless non-TSV / spatial barcode / SIRUP derivation is needed)
     airr_file_path = fmt_name == "airr" and paths is not None and mapping is None and junction == "auto"
+    if airr_file_path:
+        from spaclone.io._table import peek_table
+
+        head0 = peek_table(paths[0], n=2)
+        raw_cols = set(head0.columns)
+        if head0.sep != "\t" or head0.skiprows != 0:
+            airr_file_path = False
+        elif spot_key not in raw_cols and (
+            ({"cell_barcode", "spatial_id", "barcode"} & raw_cols) or ("cc_bc_umi" in raw_cols)
+        ):
+            airr_file_path = False
     if airr_file_path:
         ids = _receptor_ids(airr, spot_key)
         tab = None

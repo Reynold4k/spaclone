@@ -1,0 +1,78 @@
+---
+title: "Spatial BCR and TCR Analysis in Bioconductor with spacloneR"
+author:
+  - name: Chen Zhu
+    email: 103236530+Reynold4k@users.noreply.github.com
+package: spacloneR
+output:
+  BiocStyle::html_document:
+    toc: true
+    toc_float: true
+vignette: >
+  %\VignetteIndexEntry{Spatial BCR and TCR Analysis with spacloneR}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+```
+
+# Overview
+
+`spacloneR` exposes the Python [`spaclone`](https://github.com/Reynold4k/spaclone)
+toolkit (v1.3.0) to Bioconductor workflows through a pinned, self-contained
+`basilisk` Python environment. It enables R/Bioconductor users to:
+
+1. **Test whether spatial immune-receptor positions are real** against
+   depth-matched permutation placebos (`spacloneRun()`,
+   `spacloneFromSpatialExperiment()`).
+2. **Preprocess short-read and long-read spatial BCR/TCR libraries cleanly**
+   with chemistry-adaptive presets (`"r2c2"`, `"ont"`, `"pacbio_hifi"`) in
+   `spaclonePreprocessLongRead()`.
+3. **Import multi-platform spatial VDJ datasets** (including 10x Visium
+   Spatial VDJ PacBio HiFi and Illumina datasets) directly into Bioconductor
+   `SpatialExperiment` containers (`spacloneReadSpatialVDJ()`).
+
+# Checking the managed Python environment
+
+```{r version, eval=FALSE}
+library(spacloneR)
+spacloneVersion()
+```
+
+# Choosing short-read vs long-read preprocessing
+
+| Sequencing chemistry | Recommended `spacloneR` entry point |
+|---|---|
+| Short-read Illumina / 10x Cell Ranger V(D)J / TRUST4 | `spacloneRun(gex_path, airr_path, species = "human")` |
+| Long-read R2C2 ONT (AIR-SPACE) | `spaclonePreprocessLongRead(path, technology = "r2c2")` |
+| Long-read 1D ONT (SIRUP / spAIRR-seq) | `spaclonePreprocessLongRead(path, technology = "ont")` |
+| Long-read PacBio HiFi (Spatial VDJ) | `spacloneReadSpatialVDJ(outs, clonotypes, matrix)` |
+
+# Bridging a `SpatialExperiment` object
+
+If your spatial transcriptomics workflow already produces a Bioconductor
+`SpatialExperiment` (e.g., from `SpatialExperiment::read10xVisium()`), pass it
+directly together with your AIRR receptor table:
+
+```{r spe-bridge, eval=FALSE}
+library(SpatialExperiment)
+library(spacloneR)
+
+res <- spacloneFromSpatialExperiment(
+    spe = my_spe,
+    air = my_airr_df,
+    species = "human",
+    n_perm = 200L,
+    seed = 0L
+)
+res$verdict
+head(res$tests)
+```
+
+# Session information
+
+```{r session-info}
+sessionInfo()
+```

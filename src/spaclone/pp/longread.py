@@ -817,8 +817,12 @@ def discover_germline_snps(
     if len(air) == 0 or v_key not in air.columns:
         return pd.DataFrame(columns=cols_out)
     use_mixcr = mixcr_v_alignment in air.columns
-    if not use_mixcr and not ({sequence_alignment, germline_alignment} <= set(air.columns)):
-        return pd.DataFrame(columns=cols_out)
+    seq_col, germ_col = sequence_alignment, germline_alignment
+    if not use_mixcr and not ({seq_col, germ_col} <= set(air.columns)):
+        if {"sequence_alignment", "germline_alignment"} <= set(air.columns):
+            seq_col, germ_col = "sequence_alignment", "germline_alignment"
+        else:
+            return pd.DataFrame(columns=cols_out)
 
     vg = gene_name(air[v_key]).fillna("").astype(str).to_numpy()
     jg = (
@@ -855,8 +859,8 @@ def discover_germline_snps(
             if "v_germline_start" in air.columns
             else np.ones(n, dtype=np.int64)
         )
-        qvals = air[sequence_alignment].to_numpy(dtype=object)
-        gvals = air[germline_alignment].to_numpy(dtype=object)
+        qvals = air[seq_col].to_numpy(dtype=object)
+        gvals = air[germ_col].to_numpy(dtype=object)
         for i, (qv, gv) in enumerate(zip(qvals, gvals, strict=True)):
             al, nind, _mi, _og, _mg, subs, g_start, g_end = _airr_gap_and_indel_metrics(qv, gv)
             g0 = _airr_germline_offset(qv, gv, int(gstarts[i]))
@@ -1032,19 +1036,23 @@ def mask_germline_snps(
             rewritten = _format_mixcr_subs_only(first_hit, kept, keep_indels=True)
             new_vals[i] = f"{rewritten};{rest}" if rest else rewritten
         out[dest] = new_vals
-    elif {sequence_alignment, germline_alignment} <= set(out.columns):
-        dest = (
-            key_added
-            if key_added is not None
-            else (germline_alignment if in_place_column else f"{germline_alignment}_masked")
+    elif {sequence_alignment, germline_alignment} <= set(out.columns) or {
+        "sequence_alignment",
+        "germline_alignment",
+    } <= set(out.columns):
+        seq_col, germ_col = (
+            (sequence_alignment, germline_alignment)
+            if {sequence_alignment, germline_alignment} <= set(out.columns)
+            else ("sequence_alignment", "germline_alignment")
         )
+        dest = key_added if key_added is not None else (germ_col if in_place_column else f"{germ_col}_masked")
         gstarts = (
             pd.to_numeric(out["v_germline_start"], errors="coerce").fillna(1).to_numpy(dtype=np.int64)
             if "v_germline_start" in out.columns
             else np.ones(n, dtype=np.int64)
         )
-        qvals = out[sequence_alignment].to_numpy(dtype=object)
-        gvals = out[germline_alignment].to_numpy(dtype=object)
+        qvals = out[seq_col].to_numpy(dtype=object)
+        gvals = out[germ_col].to_numpy(dtype=object)
         new_g = np.empty(n, dtype=object)
         for i, (v_name, qv, gv, gs) in enumerate(zip(vg, qvals, gvals, gstarts, strict=True)):
             if not isinstance(qv, str) or not isinstance(gv, str) or not gv:
@@ -1708,7 +1716,13 @@ def consensus_long_reads(
     if min_consensus_count < 1:
         raise ValueError("min_consensus_count must be >= 1")
     if spot_key not in air.columns:
-        raise KeyError(f"consensus_long_reads: column {spot_key!r} not in the table")
+        if spot_key == S.SPOT and "cell_id" in air.columns:
+            spot_key = "cell_id"
+        else:
+            raise KeyError(
+                f"consensus_long_reads: column {spot_key!r} not in the table "
+                f"(pass spot_key='cell_id' or your spatial barcode column)"
+            )
 
     df = (
         air.copy()
@@ -2051,15 +2065,15 @@ def collapse_neighbor_bleedover(
 # --------------------------------------------------------------------------------------------- 5. Front-door pipeline
 
 
-def _infer_technology(air: pd.DataFrame) -> Literal["r2c2", "ont", "pacbio_hifi"]:
+def _infer_technology(air: pd.DataFrame, *, spot_key: str = S.SPOT) -> Literal["r2c2", "ont", "pacbio_hifi"]:
     if "r2c2_repeats" in air.columns or "descrsR1" in air.columns:
         return "r2c2"
     if "lr_subread_count" in air.columns and air["lr_subread_count"].notna().any():
         return "r2c2"
     # High read-per-UMI or read-per-spot redundancy without intramolecular consensus -> ONT (SIRUP-style)
-    if S.UMI in air.columns and S.SPOT in air.columns and len(air) > 0:
+    if S.UMI in air.columns and spot_key in air.columns and len(air) > 0:
         med_v = float(air["lr_v_aligned_nt"].median()) if "lr_v_aligned_nt" in air.columns else 0.0
-        n_umi = int(air.groupby([S.SPOT, S.UMI], dropna=False).ngroups)
+        n_umi = int(air.groupby([spot_key, S.UMI], dropna=False).ngroups)
         reads_per_umi = len(air) / max(n_umi, 1)
         if reads_per_umi >= 2.5:
             return "ont"
@@ -2175,11 +2189,16 @@ def preprocess_long_read(
     else:
         raise TypeError(f"data must be a DataFrame or SpatialAIR, got {type(data).__name__}")
 
+    eff_spot_key = (
+        "cell_id"
+        if (spot_key == S.SPOT and spot_key not in air_in.columns and "cell_id" in air_in.columns)
+        else spot_key
+    )
     report_rows: list[dict[str, Any]] = []
 
     def _rec(step: int, rule: str, frame: pd.DataFrame, prev_n: int | None = None) -> int:
         n_r = len(frame)
-        n_sp = int(frame[spot_key].nunique()) if (spot_key in frame.columns and n_r) else 0
+        n_sp = int(frame[eff_spot_key].nunique()) if (eff_spot_key in frame.columns and n_r) else 0
         n_cl = int(frame[clone_key].nunique()) if (clone_key in frame.columns and n_r) else 0
         report_rows.append(
             {
@@ -2202,7 +2221,7 @@ def preprocess_long_read(
         chimera_mut_thresh=chimera_mut_thresh,
         chimera_window=chimera_window,
     )
-    tech_used = _infer_technology(air_qc) if technology == "auto" else technology
+    tech_used = _infer_technology(air_qc, spot_key=eff_spot_key) if technology == "auto" else technology
 
     # Resolve technology-adaptive defaults
     eff_level: Literal["umi", "spot", "two_stage", "none"]
@@ -2232,7 +2251,7 @@ def preprocess_long_read(
             chimera_mut_thresh=chimera_mut_thresh,
             chimera_window=chimera_window,
             mixcr_v_alignment=mixcr_v_alignment,
-            spot_key=spot_key,
+            spot_key=eff_spot_key,
             locus_key=locus_key,
             reads_key=reads_key,
         )
@@ -2267,10 +2286,15 @@ def preprocess_long_read(
                 )
         else:
             # Restrict discovery pool to subread-supported, indel-free records so sequencing errors never look like SNPs
+            reads_for_sub = (
+                pd.to_numeric(air_cons[reads_key], errors="coerce").fillna(1.0).to_numpy(dtype=float)
+                if reads_key in air_cons.columns
+                else np.ones(len(air_cons), dtype=float)
+            )
             sub_ok = (
                 air_cons["lr_subread_count"].isna().to_numpy()
                 | (air_cons["lr_subread_count"].to_numpy(dtype=float) >= eff_min_sub)
-                | (pd.to_numeric(air_cons[reads_key], errors="coerce").fillna(1.0).to_numpy(dtype=float) >= 2)
+                | (reads_for_sub >= 2)
             )
             snp_df = discover_germline_snps(
                 air_cons.loc[sub_ok],
@@ -2383,7 +2407,7 @@ def preprocess_long_read(
                 clone_key=clone_key,
                 locus_key=locus_key,
                 reads_key=reads_key,
-                spot_key=spot_key,
+                spot_key=eff_spot_key,
             )
             out = pd.concat([out.loc[~tcr_m], tcr_merged], ignore_index=True)
             prev = _rec(step_i, "TCR 1-aa error satellite merging", out, prev)
@@ -2395,7 +2419,7 @@ def preprocess_long_read(
             out,
             radius_um=neighbor_radius_um,
             reads_key=reads_key,
-            spot_key=spot_key,
+            spot_key=eff_spot_key,
             locus_key=locus_key,
         )
         prev = _rec(step_i, "collapse identical neighbor bleedover", out, prev)
