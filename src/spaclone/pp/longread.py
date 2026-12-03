@@ -35,6 +35,7 @@ polymorphisms).
 
 from __future__ import annotations
 
+import difflib
 import logging
 import re
 from collections import Counter, defaultdict
@@ -382,8 +383,24 @@ def _isotype_class(air: pd.DataFrame, c_key: str = S.C_CALL) -> np.ndarray:
     return out
 
 
-def _suffix_identity(a: str, b: str) -> float:
-    """3'-anchored overlap identity between two receptor nucleotide sequences (handles 5' truncation)."""
+def _airr_germline_offset(seq_aln: Any, germ_aln: Any, v_germline_start: int) -> int:
+    """0-based germline coordinate of the first germline base in ``germ_aln`` without double-counting IMGT leading gaps."""
+    g_target = max(0, int(v_germline_start) - 1)
+    if g_target == 0 or not isinstance(seq_aln, str) or not isinstance(germ_aln, str):
+        return g_target
+    w = min(len(seq_aln), len(germ_aln))
+    first_q = next((i for i in range(w) if seq_aln[i] not in "-."), w)
+    g_prefix = sum(1 for c in germ_aln[:first_q] if c not in "-.")
+    return max(0, g_target - g_prefix)
+
+
+def _overlap_identity(a: str, b: str, *, min_id: float = 0.0) -> float:
+    """Indel- and overhang-tolerant semiglobal overlap identity between two receptor sequences.
+
+    Uses an O(L) 3'-anchored exact suffix fast path when both reads share the same 3' end without indels, and falls
+    back to semiglobal matching blocks (``difflib.SequenceMatcher``) when a 1-bp indel or 3' length overhang shifts
+    the suffix frame.
+    """
     if a == b:
         return 1.0
     la, lb = len(a), len(b)
@@ -391,34 +408,115 @@ def _suffix_identity(a: str, b: str) -> float:
         return 0.0
     m = min(la, lb)
     sa, sb = a[-m:], b[-m:]
-    return sum(x == y for x, y in zip(sa, sb, strict=True)) / m
+    suf = sum(x == y for x, y in zip(sa, sb, strict=True)) / m
+    if min_id > 0.0 and suf >= min_id:
+        return suf
+    short, long_s = (a, b) if la <= lb else (b, a)
+    sm = difflib.SequenceMatcher(None, short, long_s, autojunk=False)
+    blocks = [blk for blk in sm.get_matching_blocks() if blk.size > 0]
+    if not blocks:
+        return suf
+    matched = sum(blk.size for blk in blocks)
+    first, last = blocks[0], blocks[-1]
+    lead = min(first.a, first.b)
+    trail = min(len(short) - (last.a + last.size), len(long_s) - (last.b + last.size))
+    ov_a = (last.a + last.size - first.a) + lead + trail
+    ov_b = (last.b + last.size - first.b) + lead + trail
+    ov = max(ov_a, ov_b, 1)
+    min_ov = min(len(short), max(20, int(0.5 * len(short))))
+    if ov < min_ov:
+        return min(suf, matched / min_ov)
+    return max(suf, matched / ov)
 
 
-def _consensus_nucleotide_sequence(seqs: Sequence[str], weights: Sequence[float], freq: float = 0.51) -> str:
-    """3'-anchored weighted base-level consensus sequence across reads of one cluster (pure Python)."""
+def _suffix_identity(a: str, b: str) -> float:
+    """Backwards-compatible alias for :func:`_overlap_identity`."""
+    return _overlap_identity(a, b)
+
+
+def _consensus_nucleotide_sequence(
+    seqs: Sequence[str],
+    weights: Sequence[float],
+    freq: float = 0.51,
+    *,
+    anchor: str | None = None,
+) -> str:
+    """Alignment-anchored weighted base-level consensus sequence across reads of one cluster (pure Python)."""
     valid = [(s.upper(), float(w)) for s, w in zip(seqs, weights, strict=True) if isinstance(s, str) and s]
     if not valid:
         return ""
     if len(valid) == 1:
         return valid[0][0]
-    max_len = max(len(s) for s, _ in valid)
-    # Right-align on 3' end (all 3'-captured reads share the 3' J/C end)
-    chars: list[str] = []
-    for offset in range(max_len, 0, -1):
-        votes: dict[str, float] = {}
-        tot = 0.0
-        for s, w in valid:
-            if len(s) >= offset:
-                ch = s[-offset]
+    ref = anchor.upper() if (isinstance(anchor, str) and anchor) else max(valid, key=lambda sw: (len(sw[0]), sw[1]))[0]
+    L = len(ref)
+    votes: list[dict[str, float]] = [{} for _ in range(L)]
+    tot = np.zeros(L, dtype=float)
+    for s, w in valid:
+        if len(s) == L and s == ref:
+            for i, ch in enumerate(s):
                 if ch in _ACGT:
-                    votes[ch] = votes.get(ch, 0.0) + w
-                    tot += w
-        if tot <= 0.0 or not votes:
-            chars.append("N")
+                    votes[i][ch] = votes[i].get(ch, 0.0) + w
+                    tot[i] += w
+            continue
+        sm = difflib.SequenceMatcher(None, ref, s, autojunk=False)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                for k in range(i2 - i1):
+                    ch = s[j1 + k]
+                    if ch in _ACGT:
+                        idx = i1 + k
+                        votes[idx][ch] = votes[idx].get(ch, 0.0) + w
+                        tot[idx] += w
+            elif tag == "replace" and (i2 - i1) == (j2 - j1):
+                for k in range(i2 - i1):
+                    ch = s[j1 + k]
+                    if ch in _ACGT:
+                        idx = i1 + k
+                        votes[idx][ch] = votes[idx].get(ch, 0.0) + w
+                        tot[idx] += w
+    chars: list[str] = []
+    for i in range(L):
+        if tot[i] <= 0.0 or not votes[i]:
+            chars.append(ref[i] if ref[i] in _ACGT else "N")
         else:
-            best_b, best_w = max(votes.items(), key=lambda kv: (kv[1], -ord(kv[0])))
-            chars.append(best_b if (best_w / tot) >= freq else "N")
+            best_b, best_w = max(votes[i].items(), key=lambda kv: (kv[1], -ord(kv[0])))
+            chars.append(best_b if (best_w / tot[i]) >= freq else "N")
     return "".join(chars)
+
+
+def _polish_airr_pair_with_votes(
+    qv: Any,
+    gv: Any,
+    g0: int,
+    votes: dict[int, dict[str, float]],
+    cov: dict[int, float],
+    *,
+    consensus_freq: float,
+    min_cov: float = 0.0,
+) -> str | Any:
+    """Rewrite an AIRR query alignment string in germline coordinate register from weighted base votes."""
+    if not isinstance(qv, str) or not isinstance(gv, str) or not qv or not gv:
+        return qv
+    ql = list(qv)
+    w = min(len(ql), len(gv))
+    pos_g = g0
+    for k in range(w):
+        gc = gv[k].upper()
+        if gc not in "-.":
+            qc = ql[k].upper()
+            if qc in _ACGT:
+                c_w = cov.get(pos_g, 0.0)
+                if c_w > 0.0 and c_w >= min_cov:
+                    vmap = votes.get(pos_g)
+                    if vmap:
+                        best_b, best_w = max(vmap.items(), key=lambda kv: (kv[1], 1 if kv[0] == gc else 0, -ord(kv[0])))
+                        if (best_w / c_w) >= consensus_freq:
+                            ql[k] = best_b
+                        elif gc in _ACGT:
+                            # No single variant reached consensus_freq: revert unconfirmed substitution to germline
+                            ql[k] = gc
+            pos_g += 1
+    return "".join(ql)
 
 
 # --------------------------------------------------------------------------------------------- 1. QC metrics
@@ -546,7 +644,7 @@ def long_read_qc(
             else np.full(n, None, dtype=object)
         )
         for i, (fv, gv) in enumerate(zip(fvals, gvals, strict=True)):
-            al, nind, mind, og, mg, subs = _airr_gap_and_indel_metrics(fv, gv)
+            al, nind, mind, og, mg, subs, _, _ = _airr_gap_and_indel_metrics(fv, gv)
             v_aligned[i] = al
             v_subs_n[i] = len(subs)
             v_indels[i] = nind
@@ -557,6 +655,11 @@ def long_read_qc(
                 chimera[i] = _has_chimera_burst(
                     [p for p, _, _ in subs], mut_thresh=chimera_mut_thresh, window=chimera_window
                 )
+        if j_sequence_alignment in out.columns:
+            jvals = out[j_sequence_alignment].to_numpy(dtype=object)
+            for i, jv in enumerate(jvals):
+                if isinstance(jv, str) and jv:
+                    j_aligned[i] = len(jv.replace("-", "").replace(".", ""))
 
     # Constant-region zero-SHM internal error sensor
     c_err = np.full(n, np.nan, dtype=float)
@@ -729,12 +832,11 @@ def discover_germline_snps(
         else np.full(len(air), "", dtype=object)
     )
     jaa = (
-        air[junction_key].astype("string").fillna("").to_numpy()
+        air[junction_key].astype("string").fillna("").str.upper().to_numpy()
         if junction_key in air.columns
         else np.arange(len(air)).astype(str)
     )
     iso = _isotype_class(air, c_key=c_key)
-    clone_key = np.array([f"{a}|{b}|{c}|{d}" for a, b, c, d in zip(loc, vg, jg, jaa, strict=True)], dtype=object)
 
     n = len(air)
     v_t0 = np.zeros(n, dtype=np.int64)
@@ -749,15 +851,15 @@ def discover_germline_snps(
             v_t0[i], v_t1[i], v_al[i], v_ind[i], v_subs[i] = r0, r1, al, nind, subs
     else:
         gstarts = (
-            pd.to_numeric(air["v_germline_start"], errors="coerce").fillna(1).to_numpy(dtype=np.int64) - 1
+            pd.to_numeric(air["v_germline_start"], errors="coerce").fillna(1).to_numpy(dtype=np.int64)
             if "v_germline_start" in air.columns
-            else np.zeros(n, dtype=np.int64)
+            else np.ones(n, dtype=np.int64)
         )
         qvals = air[sequence_alignment].to_numpy(dtype=object)
         gvals = air[germline_alignment].to_numpy(dtype=object)
         for i, (qv, gv) in enumerate(zip(qvals, gvals, strict=True)):
             al, nind, _mi, _og, _mg, subs, g_start, g_end = _airr_gap_and_indel_metrics(qv, gv)
-            g0 = max(0, int(gstarts[i]))
+            g0 = _airr_germline_offset(qv, gv, int(gstarts[i]))
             v_t0[i] = g0 + g_start
             v_t1[i] = g0 + g_end
             v_al[i] = al
@@ -770,16 +872,23 @@ def discover_germline_snps(
         idx = np.flatnonzero(ok_base & mask)
         if len(idx) < mc:
             return []
-        # One representative (longest V alignment) per unique (v_gene, clone_key)
+        # One representative (longest V alignment) per independent clonotype: within (v_gene, j_gene, len(junction_aa)),
+        # merge junction_aa sequences at >= 0.80 AA identity so CDR3 SHM variants of one expanded clone count as 1 clone.
         order = idx[np.argsort(-v_al[idx], kind="stable")]
-        seen_cl: set[tuple[str, str]] = set()
         by_v: dict[str, list[int]] = defaultdict(list)
+        seen_cdr3: dict[tuple[str, str, str, int], list[str]] = defaultdict(list)
         for p in order:
-            key = (str(vg[p]), str(clone_key[p]))
-            if key in seen_cl:
+            vn = str(vg[p])
+            jn = str(jg[p])
+            ln = str(loc[p])
+            ja = str(jaa[p])
+            bucket = (ln, vn, jn, len(ja))
+            reps = seen_cdr3[bucket]
+            if ja and any(sum(a == b for a, b in zip(ja, r, strict=True)) / len(ja) >= 0.80 for r in reps):
                 continue
-            seen_cl.add(key)
-            by_v[str(vg[p])].append(int(p))
+            if ja:
+                reps.append(ja)
+            by_v[vn].append(int(p))
         found: list[dict[str, Any]] = []
         for v_name, plist in by_v.items():
             if len(plist) < mc:
@@ -897,7 +1006,7 @@ def mask_germline_snps(
         return out
 
     vg = gene_name(out[v_key]).fillna("").astype(str).to_numpy()
-    if mixcr_v_alignment in out.columns:
+    if mixcr_v_alignment and mixcr_v_alignment in out.columns:
         dest = (
             key_added
             if key_added is not None
@@ -930,20 +1039,20 @@ def mask_germline_snps(
             else (germline_alignment if in_place_column else f"{germline_alignment}_masked")
         )
         gstarts = (
-            pd.to_numeric(out["v_germline_start"], errors="coerce").fillna(1).to_numpy(dtype=np.int64) - 1
+            pd.to_numeric(out["v_germline_start"], errors="coerce").fillna(1).to_numpy(dtype=np.int64)
             if "v_germline_start" in out.columns
-            else np.zeros(n, dtype=np.int64)
+            else np.ones(n, dtype=np.int64)
         )
         qvals = out[sequence_alignment].to_numpy(dtype=object)
         gvals = out[germline_alignment].to_numpy(dtype=object)
         new_g = np.empty(n, dtype=object)
-        for i, (v_name, qv, gv, g0) in enumerate(zip(vg, qvals, gvals, gstarts, strict=True)):
+        for i, (v_name, qv, gv, gs) in enumerate(zip(vg, qvals, gvals, gstarts, strict=True)):
             if not isinstance(qv, str) or not isinstance(gv, str) or not gv:
                 new_g[i] = gv
                 continue
             gl = list(gv)
             qu = qv.upper()
-            pos_g = max(0, int(g0))
+            pos_g = _airr_germline_offset(qv, gv, int(gs))
             cnt = 0
             for k in range(min(len(gl), len(qu))):
                 gc = gl[k].upper()
@@ -997,12 +1106,17 @@ def _cluster_indices(
                     break
             else:
                 if sp and seqs[c_p]:
-                    ok_seq = _suffix_identity(sp, seqs[c_p]) >= identity
+                    ok_seq = _overlap_identity(sp, seqs[c_p], min_id=identity) >= identity
                 else:
                     ok_seq = True
                 if ok_seq:
                     cc = cdr3s[c_p]
-                    if cp == cc or (len(cp) == len(cc) and len(cp) > 0 and _suffix_identity(cp, cc) >= 0.85):
+                    if cp == cc or (
+                        abs(len(cp) - len(cc)) <= 1
+                        and len(cp) > 0
+                        and len(cc) > 0
+                        and _overlap_identity(cp, cc, min_id=0.85) >= 0.85
+                    ):
                         clusters[ci].append(p)
                         placed = True
                         break
@@ -1052,19 +1166,25 @@ def _collapse_stage(
     quality_rank: bool,
     weight_by_productive: bool,
     mixcr_v_alignment: str,
+    sequence_alignment: str,
+    germline_alignment: str,
+    full_alignment: str,
     sequence_key: str | None,
     reads_key: str,
     v_key: str,
     j_key: str,
     junction_nt_key: str,
+    admit_mask: np.ndarray | None = None,
 ) -> pd.DataFrame:
-    """Vectorized singleton fast-path + exact sequence/substitution consensus for multi-record clusters."""
+    """Vectorized singleton fast-path + exact sequence/alignment consensus for multi-record clusters."""
     df = df.reset_index(drop=True)
     n = len(df)
     if n == 0:
         return df.copy()
 
-    use_mixcr = mixcr_v_alignment in df.columns
+    use_mixcr = bool(mixcr_v_alignment) and mixcr_v_alignment in df.columns
+    use_airr_v = (not use_mixcr) and ({sequence_alignment, germline_alignment} <= set(df.columns))
+    use_airr_full = (not use_mixcr) and ({full_alignment, "germline_alignment"} <= set(df.columns))
     reads_in = (
         pd.to_numeric(df[reads_key], errors="coerce").fillna(1.0).to_numpy(dtype=float)
         if reads_key in df.columns
@@ -1080,6 +1200,7 @@ def _collapse_stage(
     full_prod = (
         df["lr_full_productive"].to_numpy(dtype=bool) if "lr_full_productive" in df.columns else np.ones(n, dtype=bool)
     )
+    admit = np.asarray(admit_mask, dtype=bool) if admit_mask is not None else full_prod
     v_indels = (
         df["lr_v_indels"].to_numpy(dtype=np.int64) if "lr_v_indels" in df.columns else np.zeros(n, dtype=np.int64)
     )
@@ -1095,12 +1216,12 @@ def _collapse_stage(
     counts = pd.Series(group_keys).map(pd.Series(group_keys).value_counts()).to_numpy(dtype=np.int64)
     sing_mask = (counts == 1) & (reads_in >= min_consensus_count)
     if require_productive:
-        sing_mask &= full_prod
+        sing_mask &= admit
     sing_df = df.loc[sing_mask].copy()
     if reads_key not in sing_df.columns:
         sing_df[reads_key] = reads_in[sing_mask]
     if "n_productive_reads" not in sing_df.columns:
-        sing_df["n_productive_reads"] = reads_in[sing_mask]
+        sing_df["n_productive_reads"] = np.where(full_prod[sing_mask], reads_in[sing_mask], 0.0)
     sing_df["n_cluster_members"] = 1
 
     multi_idx = np.flatnonzero(counts >= 2)
@@ -1109,6 +1230,11 @@ def _collapse_stage(
 
     vgs = (
         gene_name(df[v_key]).fillna("").astype(str).to_numpy() if v_key in df.columns else np.full(n, "", dtype=object)
+    )
+    v_raw = (
+        df[v_key].astype("string").fillna("").str.strip().to_numpy()
+        if v_key in df.columns
+        else np.full(n, "", dtype=object)
     )
     jgs = (
         gene_name(df[j_key]).fillna("").astype(str).to_numpy() if j_key in df.columns else np.full(n, "", dtype=object)
@@ -1126,6 +1252,15 @@ def _collapse_stage(
         seqs = cdr3s
 
     v_aln_raw = df[mixcr_v_alignment].to_numpy(dtype=object) if use_mixcr else None
+    airr_qv = df[sequence_alignment].to_numpy(dtype=object) if use_airr_v else None
+    airr_gv = df[germline_alignment].to_numpy(dtype=object) if use_airr_v else None
+    airr_fv = df[full_alignment].to_numpy(dtype=object) if use_airr_full else None
+    airr_fgv = df["germline_alignment"].to_numpy(dtype=object) if use_airr_full else None
+    gstarts = (
+        pd.to_numeric(df["v_germline_start"], errors="coerce").fillna(1).to_numpy(dtype=np.int64)
+        if "v_germline_start" in df.columns
+        else np.ones(n, dtype=np.int64)
+    )
     parsed_cache: dict[int, tuple] = {}
 
     def _get_parsed(p: int) -> tuple:
@@ -1142,23 +1277,64 @@ def _collapse_stage(
     new_nprod: list[float] = []
     new_nmem: list[int] = []
     new_valn: list[Any] = []
+    new_airr_v: list[Any] = []
+    new_airr_full: list[Any] = []
     new_seq: list[str] = []
     new_subreads: list[float] = []
     new_polished: list[bool] = []
+
+    def _select_voters(cl_p: list[int], rep_p: int) -> tuple[list[int], list[int]]:
+        vg_rep = vgs[rep_p]
+        same_v = [p for p in cl_p if vgs[p] == vg_rep]
+        exact_v = [p for p in same_v if v_raw[p] == v_raw[rep_p]]
+        if exact_v:
+            same_v = exact_v
+        # Exclude 0-subread unpolished reads from voting whenever subread-supported voters exist
+        sub_v = [p for p in same_v if (not np.isfinite(subreads[p])) or (subreads[p] >= 1)]
+        if sub_v:
+            same_v = sub_v
+        clean_v = [p for p in same_v if v_indels[p] == 0]
+        return (clean_v if clean_v else same_v), clean_v
+
+    def _accumulate_airr_votes(
+        voters: list[int],
+        vw: list[float],
+        q_arr: np.ndarray,
+        g_arr: np.ndarray,
+    ) -> tuple[dict[int, dict[str, float]], dict[int, float]]:
+        votes: dict[int, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+        cov: dict[int, float] = defaultdict(float)
+        for p, w in zip(voters, vw, strict=True):
+            qv, gv = q_arr[p], g_arr[p]
+            if not isinstance(qv, str) or not isinstance(gv, str) or not qv or not gv:
+                continue
+            pos_g = _airr_germline_offset(qv, gv, int(gstarts[p]))
+            for k in range(min(len(qv), len(gv))):
+                gc = gv[k].upper()
+                if gc not in "-.":
+                    qc = qv[k].upper()
+                    if qc in _ACGT:
+                        votes[pos_g][qc] += w
+                        cov[pos_g] += w
+                    pos_g += 1
+        return votes, cov
 
     for plist in groups.values():
         for cl in _cluster_indices(plist, seqs, vgs, jgs, cdr3s, identity=identity):
             cc_total = float(sum(reads_in[p] for p in cl))
             if cc_total < min_consensus_count:
                 continue
-            cl_p = [p for p in cl if full_prod[p]] if require_productive else cl
+            cl_p = [p for p in cl if admit[p]] if require_productive else cl
             if not cl_p:
                 continue
-            weights_p = [
-                float(n_prod_in[p]) if (n_prod_in is not None and weight_by_productive) else float(reads_in[p])
-                for p in cl_p
-            ]
-            n_prod_sum = float(sum(weights_p))
+            n_prod_sum = float(
+                sum(
+                    float(n_prod_in[p])
+                    if (n_prod_in is not None and weight_by_productive)
+                    else (float(reads_in[p]) if full_prod[p] else 0.0)
+                    for p in cl_p
+                )
+            )
             rep_p = _pick_representative(
                 cl_p,
                 quality_rank=quality_rank,
@@ -1171,42 +1347,39 @@ def _collapse_stage(
                 weights=reads_in if not weight_by_productive or n_prod_in is None else n_prod_in,
             )
 
+            voters, clean_v = _select_voters(cl_p, rep_p)
+            vw = [
+                float(n_prod_in[p]) if (n_prod_in is not None and weight_by_productive) else float(reads_in[p])
+                for p in voters
+            ]
+
             # Update MiXCR V alignment by weighted majority vote across clean same-V reads
             if use_mixcr:
-                vg_rep = vgs[rep_p]
-                same_v = [p for p in cl_p if vgs[p] == vg_rep]
-                clean_v = [p for p in same_v if v_indels[p] == 0]
-                voters = clean_v if clean_v else same_v
                 if len(voters) == 1:
                     new_valn.append(v_aln_raw[voters[0]])  # type: ignore[index]
                 else:
                     pv_list = [_get_parsed(p) for p in voters]
-                    vw = [
-                        float(n_prod_in[p]) if (n_prod_in is not None and weight_by_productive) else float(reads_in[p])
-                        for p in voters
-                    ]
                     lo = min(x[0] for x in pv_list)
                     hi = max(x[1] for x in pv_list)
                     if hi > lo:
-                        cov = np.zeros(hi - lo + 1, dtype=float)
+                        cov_arr = np.zeros(hi - lo + 1, dtype=float)
                         sv: dict[int, dict[tuple[str, str], float]] = defaultdict(lambda: defaultdict(float))
                         for x, w in zip(pv_list, vw, strict=True):
                             if x[1] > x[0]:
-                                cov[x[0] - lo : x[1] - lo] += w
+                                cov_arr[x[0] - lo : x[1] - lo] += w
                             for pos, ref, alt in x[6]:
                                 sv[pos][(ref, alt)] += w
                         cons_subs: list[tuple[int, str, str]] = []
                         for pos, cnts in sorted(sv.items()):
-                            if lo <= pos < hi and cov[pos - lo] > 0:
+                            if lo <= pos < hi and cov_arr[pos - lo] > 0:
                                 (ref, alt), w_alt = max(cnts.items(), key=lambda kv: (kv[1], kv[0]))
-                                if (w_alt / cov[pos - lo]) >= consensus_freq:
+                                if (w_alt / cov_arr[pos - lo]) >= consensus_freq:
                                     cons_subs.append((pos, ref, alt))
                         # Anchor on the voter with longest V coverage
                         best_v_idx = max(range(len(voters)), key=lambda k: (pv_list[k][3], vw[k]))
                         raw_best = str(v_aln_raw[voters[best_v_idx]])  # type: ignore[index]
                         first_hit = pv_list[best_v_idx][8]
                         rest = raw_best.split(";", 1)[1] if ";" in raw_best else ""
-                        # Filter cons_subs to within best_v_idx's [r0, r1) span
                         b_r0, b_r1 = pv_list[best_v_idx][0], pv_list[best_v_idx][1]
                         cons_in_span = [s for s in cons_subs if b_r0 <= s[0] < b_r1]
                         rewritten = _format_mixcr_subs_only(first_hit, cons_in_span, keep_indels=not bool(clean_v))
@@ -1214,16 +1387,57 @@ def _collapse_stage(
                     else:
                         new_valn.append(v_aln_raw[rep_p])  # type: ignore[index]
 
-            if sequence_key is not None and sequence_key in df.columns:
-                new_seq.append(_consensus_nucleotide_sequence([seqs[p] for p in cl_p], weights_p, freq=consensus_freq))
+            # Update AIRR alignments in germline coordinate register
+            if use_airr_v and airr_qv is not None and airr_gv is not None:
+                if len(voters) == 1:
+                    new_airr_v.append(airr_qv[voters[0]])
+                else:
+                    votes_v, cov_v = _accumulate_airr_votes(voters, vw, airr_qv, airr_gv)
+                    g0_rep = _airr_germline_offset(airr_qv[rep_p], airr_gv[rep_p], int(gstarts[rep_p]))
+                    new_airr_v.append(
+                        _polish_airr_pair_with_votes(
+                            airr_qv[rep_p],
+                            airr_gv[rep_p],
+                            g0_rep,
+                            votes_v,
+                            cov_v,
+                            consensus_freq=consensus_freq,
+                        )
+                    )
+            if use_airr_full and airr_fv is not None and airr_fgv is not None:
+                if len(voters) == 1:
+                    new_airr_full.append(airr_fv[voters[0]])
+                else:
+                    votes_f, cov_f = _accumulate_airr_votes(voters, vw, airr_fv, airr_fgv)
+                    g0_rep_f = _airr_germline_offset(airr_fv[rep_p], airr_fgv[rep_p], int(gstarts[rep_p]))
+                    new_airr_full.append(
+                        _polish_airr_pair_with_votes(
+                            airr_fv[rep_p],
+                            airr_fgv[rep_p],
+                            g0_rep_f,
+                            votes_f,
+                            cov_f,
+                            consensus_freq=consensus_freq,
+                        )
+                    )
 
-            sr_vals = [subreads[p] for p in cl_p if np.isfinite(subreads[p])]
+            if sequence_key is not None and sequence_key in df.columns:
+                new_seq.append(
+                    _consensus_nucleotide_sequence(
+                        [seqs[p] for p in voters],
+                        vw,
+                        freq=consensus_freq,
+                        anchor=seqs[rep_p],
+                    )
+                )
+
+            sr_vals = [subreads[p] for p in voters if np.isfinite(subreads[p])]
             rep_rows.append(rep_p)
             new_reads.append(cc_total)
             new_nprod.append(n_prod_sum)
             new_nmem.append(len(cl))
             new_subreads.append(float(max(sr_vals)) if sr_vals else np.nan)
-            new_polished.append(any(polished[p] for p in cl_p))
+            new_polished.append(any(polished[p] for p in voters))
 
     if not rep_rows:
         return sing_df.reset_index(drop=True)
@@ -1238,6 +1452,10 @@ def _collapse_stage(
         multi_df["lr_is_polished"] = np.asarray(new_polished, dtype=bool)
     if use_mixcr:
         multi_df[mixcr_v_alignment] = new_valn
+    if use_airr_v:
+        multi_df[sequence_alignment] = new_airr_v
+    if use_airr_full:
+        multi_df[full_alignment] = new_airr_full
     if sequence_key is not None and sequence_key in multi_df.columns:
         multi_df[sequence_key] = new_seq
     return pd.concat([sing_df, multi_df], ignore_index=True)
@@ -1248,6 +1466,9 @@ def _polish_same_clone_spot(
     *,
     consensus_freq: float,
     mixcr_v_alignment: str,
+    sequence_alignment: str,
+    germline_alignment: str,
+    full_alignment: str,
     spot_key: str,
     locus_key: str,
     v_key: str,
@@ -1256,8 +1477,14 @@ def _polish_same_clone_spot(
     library_key: str,
 ) -> pd.DataFrame:
     """Non-destructive same-clone spot polishing: vote V substitutions across >=2 clean UMIs on the same spot."""
-    if len(df) == 0 or mixcr_v_alignment not in df.columns:
+    if len(df) == 0:
         return df
+    use_mixcr = bool(mixcr_v_alignment) and mixcr_v_alignment in df.columns
+    use_airr_v = (not use_mixcr) and ({sequence_alignment, germline_alignment} <= set(df.columns))
+    use_airr_full = (not use_mixcr) and ({full_alignment, "germline_alignment"} <= set(df.columns))
+    if not (use_mixcr or use_airr_v or use_airr_full):
+        return df
+
     out = df.copy().reset_index(drop=True)
     n = len(out)
     lib = out[library_key].astype(str).to_numpy() if library_key in out.columns else np.full(n, "", dtype=object)
@@ -1287,44 +1514,105 @@ def _polish_same_clone_spot(
     if not multi.any():
         return out
 
-    v_aln = out[mixcr_v_alignment].to_numpy(dtype=object)
     v_ind = out["lr_v_indels"].to_numpy(dtype=np.int64) if "lr_v_indels" in out.columns else np.zeros(n, dtype=np.int64)
+    subreads = (
+        out["lr_subread_count"].to_numpy(dtype=float) if "lr_subread_count" in out.columns else np.full(n, np.nan)
+    )
     groups: dict[Any, list[int]] = defaultdict(list)
     for p in np.flatnonzero(multi):
         groups[keys[p]].append(int(p))
 
-    new_aln = v_aln.copy()
-    for plist in groups.values():
-        voters = [p for p in plist if v_ind[p] == 0]
-        if len(voters) < 2:
-            continue
-        pvs = [_parse_mixcr_first(v_aln[p]) for p in voters]
-        lo = min(x[0] for x in pvs)
-        hi = max(x[1] for x in pvs)
-        if hi <= lo:
-            continue
-        cov = np.zeros(hi - lo + 1, dtype=np.int32)
-        sv: dict[int, Counter[tuple[str, str]]] = defaultdict(Counter)
-        for x in pvs:
-            if x[1] > x[0]:
-                cov[x[0] - lo : x[1] - lo] += 1
-            for pos, ref, alt in x[6]:
-                sv[pos][(ref, alt)] += 1
-        for p, x in zip(voters, pvs, strict=True):
-            if not x[6]:
+    def _pick_spot_voters(plist: list[int]) -> list[int]:
+        clean = [p for p in plist if v_ind[p] == 0]
+        sub_clean = [p for p in clean if (not np.isfinite(subreads[p])) or (subreads[p] >= 1)]
+        return sub_clean if len(sub_clean) >= 2 else clean
+
+    if use_mixcr:
+        v_aln = out[mixcr_v_alignment].to_numpy(dtype=object)
+        new_aln = v_aln.copy()
+        for plist in groups.values():
+            voters = _pick_spot_voters(plist)
+            if len(voters) < 2:
                 continue
-            kept = [
-                (pos, ref, alt)
-                for pos, ref, alt in x[6]
-                if not (lo <= pos < hi and cov[pos - lo] >= 2)
-                or (sv[pos][(ref, alt)] / cov[pos - lo]) >= consensus_freq
-            ]
-            if len(kept) < len(x[6]):
-                raw = str(v_aln[p])
-                rest = raw.split(";", 1)[1] if ";" in raw else ""
-                rewritten = _format_mixcr_subs_only(x[8], kept, keep_indels=True)
-                new_aln[p] = f"{rewritten};{rest}" if rest else rewritten
-    out[mixcr_v_alignment] = new_aln
+            pvs = [_parse_mixcr_first(v_aln[p]) for p in voters]
+            lo = min(x[0] for x in pvs)
+            hi = max(x[1] for x in pvs)
+            if hi <= lo:
+                continue
+            cov = np.zeros(hi - lo + 1, dtype=np.int32)
+            sv: dict[int, Counter[tuple[str, str]]] = defaultdict(Counter)
+            for x in pvs:
+                if x[1] > x[0]:
+                    cov[x[0] - lo : x[1] - lo] += 1
+                for pos, ref, alt in x[6]:
+                    sv[pos][(ref, alt)] += 1
+            for p, x in zip(voters, pvs, strict=True):
+                if not x[6]:
+                    continue
+                kept = [
+                    (pos, ref, alt)
+                    for pos, ref, alt in x[6]
+                    if not (lo <= pos < hi and cov[pos - lo] >= 2)
+                    or (sv[pos][(ref, alt)] / cov[pos - lo]) >= consensus_freq
+                ]
+                if len(kept) < len(x[6]):
+                    raw = str(v_aln[p])
+                    rest = raw.split(";", 1)[1] if ";" in raw else ""
+                    rewritten = _format_mixcr_subs_only(x[8], kept, keep_indels=True)
+                    new_aln[p] = f"{rewritten};{rest}" if rest else rewritten
+        out[mixcr_v_alignment] = new_aln
+        return out
+
+    gstarts = (
+        pd.to_numeric(out["v_germline_start"], errors="coerce").fillna(1).to_numpy(dtype=np.int64)
+        if "v_germline_start" in out.columns
+        else np.ones(n, dtype=np.int64)
+    )
+
+    def _polish_airr_col(q_col: str, g_col: str) -> None:
+        q_arr = out[q_col].to_numpy(dtype=object)
+        g_arr = out[g_col].to_numpy(dtype=object)
+        new_q = q_arr.copy()
+        for plist in groups.values():
+            voters = _pick_spot_voters(plist)
+            if len(voters) < 2:
+                continue
+            votes: dict[int, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+            cov_m: dict[int, float] = defaultdict(float)
+            offsets: dict[int, int] = {}
+            for p in voters:
+                qv, gv = q_arr[p], g_arr[p]
+                if not isinstance(qv, str) or not isinstance(gv, str) or not qv or not gv:
+                    continue
+                g0 = _airr_germline_offset(qv, gv, int(gstarts[p]))
+                offsets[p] = g0
+                pos_g = g0
+                for k in range(min(len(qv), len(gv))):
+                    gc = gv[k].upper()
+                    if gc not in "-.":
+                        qc = qv[k].upper()
+                        if qc in _ACGT:
+                            votes[pos_g][qc] += 1.0
+                            cov_m[pos_g] += 1.0
+                        pos_g += 1
+            for p in voters:
+                if p not in offsets:
+                    continue
+                new_q[p] = _polish_airr_pair_with_votes(
+                    q_arr[p],
+                    g_arr[p],
+                    offsets[p],
+                    votes,
+                    cov_m,
+                    consensus_freq=consensus_freq,
+                    min_cov=2.0,
+                )
+        out[q_col] = new_q
+
+    if use_airr_v:
+        _polish_airr_col(sequence_alignment, germline_alignment)
+    if use_airr_full:
+        _polish_airr_col(full_alignment, "germline_alignment")
     return out
 
 
@@ -1341,7 +1629,13 @@ def consensus_long_reads(
     weight_by_productive: bool = True,
     polish_same_clone_spot: bool = True,
     top_per_spot: bool = False,
+    rescue_tcr_v_indels: bool = False,
+    chimera_mut_thresh: int = 6,
+    chimera_window: int = 10,
     mixcr_v_alignment: str = "v_alignment_mixcr",
+    sequence_alignment: str = "v_sequence_alignment",
+    germline_alignment: str = "v_germline_alignment",
+    full_alignment: str = "sequence_alignment",
     sequence_key: str = "vdj_sequence",
     spot_key: str = S.SPOT,
     umi_key: str = S.UMI,
@@ -1416,9 +1710,29 @@ def consensus_long_reads(
     if spot_key not in air.columns:
         raise KeyError(f"consensus_long_reads: column {spot_key!r} not in the table")
 
-    df = air.copy() if "lr_full_productive" in air.columns else long_read_qc(air, mixcr_v_alignment=mixcr_v_alignment)
+    df = (
+        air.copy()
+        if "lr_full_productive" in air.columns
+        else long_read_qc(
+            air,
+            mixcr_v_alignment=mixcr_v_alignment,
+            sequence_key=sequence_key,
+            sequence_alignment=sequence_alignment,
+            germline_alignment=germline_alignment,
+            full_alignment=full_alignment,
+            junction_key=junction_key,
+            chimera_mut_thresh=chimera_mut_thresh,
+            chimera_window=chimera_window,
+        )
+    )
     if len(df) == 0:
         return df
+
+    admit_mask: np.ndarray | None = None
+    if rescue_tcr_v_indels and locus_key in df.columns and junction_key in df.columns:
+        is_tcr = df[locus_key].astype("string").str.upper().isin(S.TCR_LOCI).fillna(False).to_numpy()
+        valid_cdr3 = np.asarray(is_valid_junction(df[junction_key]), dtype=bool)
+        admit_mask = df["lr_full_productive"].to_numpy(dtype=bool) | (is_tcr & valid_cdr3)
 
     seq_col = sequence_key if sequence_key in df.columns else ("sequence" if "sequence" in df.columns else None)
     has_umi = umi_key in df.columns and df[umi_key].notna().any()
@@ -1452,17 +1766,24 @@ def consensus_long_reads(
             quality_rank=quality_rank,
             weight_by_productive=False,
             mixcr_v_alignment=mixcr_v_alignment,
+            sequence_alignment=sequence_alignment,
+            germline_alignment=germline_alignment,
+            full_alignment=full_alignment,
             sequence_key=seq_col,
             reads_key=reads_key,
             v_key=v_key,
             j_key=j_key,
             junction_nt_key=junction_nt_key,
+            admit_mask=admit_mask,
         )
         if polish_same_clone_spot and len(out):
             out = _polish_same_clone_spot(
                 out,
                 consensus_freq=consensus_freq,
                 mixcr_v_alignment=mixcr_v_alignment,
+                sequence_alignment=sequence_alignment,
+                germline_alignment=germline_alignment,
+                full_alignment=full_alignment,
                 spot_key=spot_key,
                 locus_key=locus_key,
                 v_key=v_key,
@@ -1481,11 +1802,15 @@ def consensus_long_reads(
             quality_rank=quality_rank,
             weight_by_productive=weight_by_productive,
             mixcr_v_alignment=mixcr_v_alignment,
+            sequence_alignment=sequence_alignment,
+            germline_alignment=germline_alignment,
+            full_alignment=full_alignment,
             sequence_key=seq_col,
             reads_key=reads_key,
             v_key=v_key,
             j_key=j_key,
             junction_nt_key=junction_nt_key,
+            admit_mask=admit_mask,
         )
     else:  # two_stage (exact SIRUP umi_support=TRUE architecture)
         mol = _collapse_stage(
@@ -1498,11 +1823,15 @@ def consensus_long_reads(
             quality_rank=quality_rank,
             weight_by_productive=False,
             mixcr_v_alignment=mixcr_v_alignment,
+            sequence_alignment=sequence_alignment,
+            germline_alignment=germline_alignment,
+            full_alignment=full_alignment,
             sequence_key=seq_col,
             reads_key=reads_key,
             v_key=v_key,
             j_key=j_key,
             junction_nt_key=junction_nt_key,
+            admit_mask=admit_mask,
         )
         out = _collapse_stage(
             mol,
@@ -1514,6 +1843,9 @@ def consensus_long_reads(
             quality_rank=quality_rank,
             weight_by_productive=weight_by_productive,
             mixcr_v_alignment=mixcr_v_alignment,
+            sequence_alignment=sequence_alignment,
+            germline_alignment=germline_alignment,
+            full_alignment=full_alignment,
             sequence_key=seq_col,
             reads_key=reads_key,
             v_key=v_key,
@@ -1530,9 +1862,19 @@ def consensus_long_reads(
         out = out.sort_values(sort_cols, ascending=asc, kind="stable").drop_duplicates(gcols, keep="first")
         out = out.reset_index(drop=True)
 
-    # Refresh QC columns after consensus alignment updates
+    # Refresh QC columns after consensus alignment updates, preserving caller chimera thresholds
     if len(out):
-        out = long_read_qc(out, mixcr_v_alignment=mixcr_v_alignment)
+        out = long_read_qc(
+            out,
+            mixcr_v_alignment=mixcr_v_alignment,
+            sequence_key=sequence_key,
+            sequence_alignment=sequence_alignment,
+            germline_alignment=germline_alignment,
+            full_alignment=full_alignment,
+            junction_key=junction_key,
+            chimera_mut_thresh=chimera_mut_thresh,
+            chimera_window=chimera_window,
+        )
     out.attrs["spaclone"] = {
         **dict(air.attrs.get("spaclone", {})),
         "consensus_long_reads": {
@@ -1875,13 +2217,6 @@ def preprocess_long_read(
     # Stage 1: Consensus
     step_i = 1
     if eff_level != "none" and len(air_qc):
-        # When rescue_tcr_v_indels is True, allow TCRs with valid CDR3 through consensus even if V has a homopolymer indel
-        if rescue_tcr_v_indels and locus_key in air_qc.columns and S.JUNCTION_AA in air_qc.columns:
-            is_tcr = air_qc[locus_key].astype("string").str.upper().isin(S.TCR_LOCI).fillna(False).to_numpy()
-            valid_cdr3 = np.asarray(is_valid_junction(air_qc[S.JUNCTION_AA]), dtype=bool)
-            # Temporarily preserve full_prod flag for SHM, while allowing TCR valid-CDR3 through consensus
-            orig_fp = air_qc["lr_full_productive"].to_numpy(dtype=bool).copy()
-            air_qc["lr_full_productive"] = orig_fp | (is_tcr & valid_cdr3)
         air_cons = consensus_long_reads(
             air_qc,
             level=eff_level,
@@ -1893,6 +2228,9 @@ def preprocess_long_read(
             quality_rank=True,
             polish_same_clone_spot=polish_same_clone_spot,
             top_per_spot=top_per_spot,
+            rescue_tcr_v_indels=rescue_tcr_v_indels,
+            chimera_mut_thresh=chimera_mut_thresh,
+            chimera_window=chimera_window,
             mixcr_v_alignment=mixcr_v_alignment,
             spot_key=spot_key,
             locus_key=locus_key,

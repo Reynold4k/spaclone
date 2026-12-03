@@ -1338,6 +1338,7 @@ def mixcr_lineage_tips(
     traits: Sequence[str] = (),
     min_aligned_nt: int = 100,
     max_indels: int = 0,
+    trim_5prime_nt: int = 0,
     noise_min_spots: int = 2,
     min_site_coverage: float = 0.0,
     min_tips: int = 3,
@@ -1361,9 +1362,13 @@ def mixcr_lineage_tips(
     clone_key, mixcr_v_alignment, spot_key, v_key, x_key, y_key, reads_key
         Column names.
     traits
-        Additional columns of ``air`` to carry onto the tip table (e.g. ``("isotype", "location")``).
+        Additional columns of ``air`` to carry onto the tip table (e.g. ``("isotype", "location")``). Missing columns
+        raise ``KeyError`` eagerly (call :func:`spaclone.bcr.isotype` first if ``"isotype"`` is requested).
     min_aligned_nt, max_indels
         Per-record V coverage and indel limits (default: >= 100 aligned V nt, 0 indels).
+    trim_5prime_nt
+        Optional number of nucleotides to mask at the 5' start of each read's V alignment (useful to suppress 5'-edge
+        or template-switch oligo artifacts).
     noise_min_spots
         Variant cleaning rule (matching :func:`spaclone.bcr.lineage_workflow` L4): keep a non-germline V base at a
         germline position only when observed in at least ``noise_min_spots`` distinct spots of the clone (``1`` keeps
@@ -1386,7 +1391,9 @@ def mixcr_lineage_tips(
     -------
     pandas.DataFrame
         Tip table with ``clone_id``, ``sequence_id``, ``spot_id``, ``x_um``, ``y_um``, ``sequence_alignment``,
-        ``germline_alignment_d_mask``, ``mutations``, ``v_aligned_nt``, ``n_sites``, ``window_nt`` and ``traits``,
+        ``germline_alignment_d_mask``, ``mutations`` (observed non-germline bases in each tip's covered V window;
+        note that Fitch parsimony ``tree.depths()`` can exceed ``mutations`` on 5'-truncated tips when ancestral
+        mutations are inferred at ``N``-masked 5' sites), ``v_aligned_nt``, ``n_sites``, ``window_nt`` and ``traits``,
         ready for :func:`build_trees` (with ``filter_stop=False``).
     """
     from spaclone.pp.clones import gene_name
@@ -1396,8 +1403,14 @@ def mixcr_lineage_tips(
     missing = [c for c in need if c not in air.columns]
     if missing:
         raise KeyError(f"mixcr_lineage_tips: column(s) {missing} not in the table")
+    missing_traits = [c for c in traits if c not in air.columns]
+    if missing_traits:
+        hint = " (call spaclone.bcr.isotype(...) first)" if "isotype" in missing_traits else ""
+        raise KeyError(f"mixcr_lineage_tips: trait column(s) {missing_traits} not in the table{hint}")
     if not 0.0 <= min_site_coverage <= 1.0:
         raise ValueError(f"min_site_coverage must lie in [0, 1], got {min_site_coverage}")
+    if trim_5prime_nt < 0:
+        raise ValueError(f"trim_5prime_nt must be >= 0, got {trim_5prime_nt}")
 
     work = (
         mask_germline_snps(air, germline_snps, mixcr_v_alignment=mixcr_v_alignment, v_key=v_key)
@@ -1424,11 +1437,15 @@ def mixcr_lineage_tips(
         )
 
     parsed = [_parse_mixcr_first(v) for v in work[mixcr_v_alignment].to_numpy(dtype=object)]
-    r0 = np.array([x[0] for x in parsed], dtype=np.int64)
+    r0_raw = np.array([x[0] for x in parsed], dtype=np.int64)
     r1 = np.array([x[1] for x in parsed], dtype=np.int64)
-    al = np.array([x[3] for x in parsed], dtype=np.int64)
+    r0 = np.minimum(r1, r0_raw + int(trim_5prime_nt))
+    al = np.maximum(0, np.array([x[3] for x in parsed], dtype=np.int64) - int(trim_5prime_nt))
     nind = np.array([x[5] for x in parsed], dtype=np.int64)
-    subs_all = [x[6] for x in parsed]
+    if trim_5prime_nt > 0:
+        subs_all = [tuple(s for s in x[6] if s[0] >= int(r0[i])) for i, x in enumerate(parsed)]
+    else:
+        subs_all = [x[6] for x in parsed]
 
     ok = (al >= min_aligned_nt) & (nind <= max_indels) & (r1 > r0)
     if not ok.any():
@@ -1471,8 +1488,10 @@ def mixcr_lineage_tips(
 
     out_rows: list[dict[str, Any]] = []
     tip_counter = 0
-    for cid, pos in work.loc[ok].groupby(clone_key, sort=True).indices.items():
-        idx = work.loc[ok].index.to_numpy()[pos]
+    ok_frame = work.loc[ok]
+    ok_idx = ok_frame.index.to_numpy()
+    for cid, pos in ok_frame.groupby(clone_key, sort=True).indices.items():
+        idx = ok_idx[pos]
         if len(idx) < min_tips:
             continue
         # Restrict to the clone's modal V gene so germline coordinates are strictly comparable
@@ -1587,6 +1606,7 @@ def build_longread_trees(
     collapse: Literal["ambiguous", "exact", "none"] = "ambiguous",
     min_aligned_nt: int = 100,
     max_indels: int = 0,
+    trim_5prime_nt: int = 0,
     noise_min_spots: int = 2,
     min_site_coverage: float = 0.0,
     min_tips: int = 3,
@@ -1637,6 +1657,7 @@ def build_longread_trees(
         traits=traits,
         min_aligned_nt=min_aligned_nt,
         max_indels=max_indels,
+        trim_5prime_nt=trim_5prime_nt,
         noise_min_spots=noise_min_spots,
         min_site_coverage=min_site_coverage,
         min_tips=min_tips,

@@ -371,8 +371,8 @@
     this.panels = (s.panels || []).map(function (p) { return new Panel(self, p); });
     this.placePanels();
     this.updateControls();
-    this.layout();
     this.updateNotes(); this.updateLegend(); this.updateStats();
+    this.layout();
     if (typeof ResizeObserver !== "undefined") {
       var pending = false;
       this.ro = new ResizeObserver(function () {

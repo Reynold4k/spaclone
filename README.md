@@ -113,7 +113,8 @@ trees directly from V alignments with `bcr.build_longread_trees`:
 # long-read spatial BCR/TCR preprocessing (R2C2/AIR-SPACE, ONT/SIRUP, PacBio HiFi)
 raw = spc.io.read_airspace(*spc.datasets.airspace("D21"), collapse=None, long_read_qc=True)
 lr = spc.pp.preprocess_long_read(raw, technology="r2c2")
-trees_lr = spc.bcr.build_longread_trees(lr.air[lr.air["lr_pass_lineage"]], traits=("isotype",))
+air = spc.bcr.isotype(lr.air[lr.air["lr_pass_lineage"]], species="mouse")
+trees_lr = spc.bcr.build_longread_trees(air, traits=("isotype",))
 ```
 
 A synthetic section also provides assembled contigs with lineages planted to check `bcr.lineage_workflow` against:

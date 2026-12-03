@@ -37,11 +37,16 @@ versions follow [semantic versioning](https://semver.org/).
   parsimony lineage trees directly from 5'-truncated MiXCR V-region mutation profiles (`v_alignment_mixcr`) with optional
   multi-spot noise scrubbing (`noise_min_spots=2`) and germline SNP masking, without requiring assembled full-length
   contigs or external IMGT FASTA files.
-- **Empirical benchmark on AIR-SPACE (GSE286452, 6 lymph nodes, 143,616 reads).** Compared against legacy `spaclone`
-  defaults and strict/relaxed `SIRUP` settings, `pp.preprocess_long_read(..., technology="r2c2")` lowers `>= 3`
-  substitution false positives on zero-SHM negative controls by 6–12× (`TRB`: `7.3%–13.9%` → `1.19%`; `Mock IgD`:
-  `7.6%–12.5%` → `0.00%`; `Mock IgM`: `8.3%–17.5%` → `1.05%`) while retaining 11–48× more IGH spots than `cc >= 2`
-  two-stage consensus on 3'-anchored R2C2 libraries.
+- **Empirical benchmark on AIR-SPACE (GSE286452, 6 lymph nodes, 143,616 reads, on-tissue beads).** Compared against
+  legacy `spaclone` defaults and pure-Python `SIRUP` emulations (strict `v250, cc>=2`, relaxed `v100, cc>=2`, and
+  `v100, cc>=1`), `pp.preprocess_long_read(..., technology="r2c2")` lowers `>= 3` substitution false positives on
+  zero-SHM negative controls by 5–6× (`TRB`: `7.77%` → `1.29%`, `n=4,252`; `Mock IgD`: `7.02%` → `0.00%`, `n=95`;
+  `Mock IgM`: `7.66%` → `1.45%`, `n=207`) while retaining `87.7%` of IGH spots (`10,192`) and `85.6%` of GC spots
+  (`433`) — `8.8×–41.4×` more IGH spots than `cc >= 2` two-stage consensus and both higher retention (`1.18×` IGH
+  spots) and `1.6×–1.7×` lower negative-control error than `SIRUP (v100, cc=1)` (`2.07%` TRB, `1.15%` Mock IgD,
+  `2.40%` Mock IgM).
+- **Interactive layout stability (`pl.interactive`).** Populated figure notes, legend, and selection panels prior to
+  initial `Figure.layout()` in `engine.js`, preventing a WebKit footer-height shift between initial render and zoom reset.
 
 ## 1.2.0 (2026-11-16)
 

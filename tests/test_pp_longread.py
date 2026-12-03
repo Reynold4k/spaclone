@@ -220,10 +220,13 @@ def test_coverage_aware_germline_snp_discovery_before_chimera_filter():
                 "locus": "TRB",
                 "clone_id": f"T{i}",
                 "v_call": "TRBV1*00",
-                "j_call": "TRBJ1-1*00",
+                "j_call": f"TRBJ1-{(i % 4) + 1}*00",
                 "c_call": "TRBC1",
-                "junction_aa": f"CASSL{aas[i]}YEQYF",
-                "junction": f"TGTGCCAGCAGCTTG{codons[i]}TACGAGCAGTACTTC",
+                "junction_aa": f"CASS{aas[i]}{aas[(i + 3) % 12]}{aas[(i + 6) % 12]}{aas[(i + 9) % 12]}QYF",
+                "junction": (
+                    f"TGTGCCAGCAGC{codons[i]}{codons[(i + 3) % 12]}{codons[(i + 6) % 12]}"
+                    f"{codons[(i + 9) % 12]}CAGTACTTC"
+                ),
                 "productive": True,
                 "consensus_count": 1.0,
                 "v_alignment_mixcr": f"0|200|300|0|200|{strain_muts}|1800.0",
@@ -241,10 +244,13 @@ def test_coverage_aware_germline_snp_discovery_before_chimera_filter():
                 "locus": "TRB",
                 "clone_id": f"T{i}",
                 "v_call": "TRBV1*00",
-                "j_call": "TRBJ1-1*00",
+                "j_call": f"TRBJ1-{(i % 4) + 1}*00",
                 "c_call": "TRBC1",
-                "junction_aa": f"CASSL{aas[i]}YEQYF",
-                "junction": f"TGTGCCAGCAGCTTG{codons[i]}TACGAGCAGTACTTC",
+                "junction_aa": f"CASS{aas[i]}{aas[(i + 3) % 12]}{aas[(i + 6) % 12]}{aas[(i + 9) % 12]}QYF",
+                "junction": (
+                    f"TGTGCCAGCAGC{codons[i]}{codons[(i + 3) % 12]}{codons[(i + 6) % 12]}"
+                    f"{codons[(i + 9) % 12]}CAGTACTTC"
+                ),
                 "productive": True,
                 "consensus_count": 1.0,
                 "v_alignment_mixcr": "100|250|300|0|150||1500.0",
@@ -433,8 +439,8 @@ def test_airr_5prime_truncated_germline_snp_discovery_and_masking():
                 "locus": "TRB",
                 "clone_id": f"C{i}",
                 "v_call": "TRBV2*01",
-                "j_call": "TRBJ1-1*01",
-                "junction_aa": f"CASSL{aas[i]}YEQYF",
+                "j_call": f"TRBJ1-{(i % 4) + 1}*01",
+                "junction_aa": f"CASS{aas[i]}{aas[(i + 3) % 12]}{aas[(i + 6) % 12]}{aas[(i + 9) % 12]}QYF",
                 "productive": True,
                 "v_sequence_alignment": q_full if i < 6 else q_trunc,
                 "v_germline_alignment": germ,
@@ -491,3 +497,269 @@ def test_preprocess_long_read_spatial_air_presets_and_tcr_indel_rescue():
         tcr_df, technology="r2c2", min_subreads=0, mask_snps=False, rescue_tcr_v_indels=False, filter_to="none"
     )
     assert len(r_no.air) == 0  # dropped at consensus productive gate when not rescued
+
+
+def test_long_read_qc_sequence_alignment_only_airr():
+    """C1 regression: sequence_alignment-only AIRR tables parse cleanly including j_sequence_alignment."""
+    germ = "ACGT" * 40
+    df = pd.DataFrame(
+        {
+            "spot_id": ["S1", "S2"],
+            "x_um": [0.0, 10.0],
+            "y_um": [0.0, 0.0],
+            "umi": ["U1", "U2"],
+            "locus": ["IGH", "IGH"],
+            "clone_id": ["C1", "C2"],
+            "v_call": ["IGHV1-1*01", "IGHV1-1*01"],
+            "j_call": ["IGHJ1*01", "IGHJ1*01"],
+            "junction_aa": ["CARDYYYFDYW", "CARGYYYFDYW"],
+            "productive": [True, True],
+            "sequence_alignment": [germ, "ACAT" + germ[4:]],
+            "germline_alignment": [germ, germ],
+            "j_sequence_alignment": ["ACGT" * 6, "ACGT" * 6],
+        }
+    )
+    qc = pp.long_read_qc(df)
+    assert qc["lr_v_aligned_nt"].tolist() == [160, 160]
+    assert qc["lr_v_substitutions"].tolist() == [0, 1]
+    assert qc["lr_j_aligned_nt"].tolist() == [24, 24]
+    res = pp.preprocess_long_read(df, technology="r2c2", min_subreads=0, mask_snps=False)
+    assert len(res.air) == 2 and bool(res.air["lr_pass_shm"].all())
+
+
+def test_ont_spot_consensus_works_with_bcr_shm_auto_floor():
+    """C2 regression: technology='ont' sets level='spot_consensus', recognized as one-unit by bcr.shm(min_reads='auto')."""
+    base_seq = "ACGT" * 45
+    rows = []
+    for i in range(4):
+        rows.append(
+            {
+                "spot_id": "S1",
+                "x_um": 0.0,
+                "y_um": 0.0,
+                "umi": f"U{i % 2}",
+                "locus": "IGH",
+                "clone_id": "C1",
+                "v_call": "IGHV1-1*00",
+                "j_call": "IGHJ1*00",
+                "c_call": "IGHG1*00",
+                "junction_aa": "CARDYYYFDYW",
+                "junction": "TGTGCGAGAGATTACTACTACTTTGACTACTGG",
+                "productive": True,
+                "vdj_sequence": base_seq,
+                "v_alignment_mixcr": "100|260|390|0|160|SA110GSC140T|1500.0",
+                "j_alignment_mixcr": "0|40|50|160|200||400.0",
+            }
+        )
+    res = pp.preprocess_long_read(pd.DataFrame(rows), technology="ont", mask_snps=False)
+    assert res.air.attrs["spaclone"]["level"] == "spot_consensus"
+    out = bcr.shm(res.air, mixcr_alignment="v_alignment_mixcr", baseline=None, min_aligned_nt=100)
+    assert int(out["shm_evaluable"].sum()) == 1
+    assert int(out.iloc[0]["shm_mismatches"]) == 2
+
+
+def test_airr_consensus_polishing_and_indel_overhang_clustering():
+    """C4 regression: AIRR alignments are polished in both UMI & spot stages, and 1-bp indel / 3' overhangs cluster."""
+    germ = "ACGT" * 50  # 200 nt
+    err1 = "ACAT" + germ[4:]  # error at pos 2
+    # 1-bp deletion at pos 170 and 5-nt shorter 3' overhang still cluster with clean reads
+    s_clean = germ + "TGTGCGAGAGATTACTACTACTTTGACTACTGG"
+    s_err = err1 + "TGTGCGAGAGATTACTACTACTTTGACTACTGG"
+    s_del = s_clean[:170] + s_clean[171:]
+    s_overhang = s_clean[:-5]
+    assert pp.longread._overlap_identity(s_clean, s_del) > 0.99
+    assert pp.longread._overlap_identity(s_clean, s_overhang) > 0.99
+
+    df = pd.DataFrame(
+        {
+            "spot_id": ["S1", "S1", "S1", "S1", "S1"],
+            "x_um": [0.0] * 5,
+            "y_um": [0.0] * 5,
+            "umi": ["U1", "U1", "U1", "U1", "U2"],
+            "locus": ["IGH"] * 5,
+            "clone_id": ["C1"] * 5,
+            "v_call": ["IGHV1-1*01"] * 5,
+            "j_call": ["IGHJ1*01"] * 5,
+            "junction_aa": ["CARDYYYFDYW"] * 5,
+            "junction": ["TGTGCGAGAGATTACTACTACTTTGACTACTGG"] * 5,
+            "productive": [True] * 5,
+            "sequence": [s_err, s_clean, s_clean, s_overhang, s_err],
+            "v_sequence_alignment": [err1, germ, germ, germ, err1],
+            "v_germline_alignment": [germ] * 5,
+            "j_sequence_alignment": ["ACGT" * 8] * 5,
+        }
+    )
+    cons = pp.consensus_long_reads(df, level="umi", polish_same_clone_spot=True)
+    assert len(cons) == 2  # U1 (4 reads incl. 3' overhang) and U2 (1 read, spot-polished against U1)
+    assert sorted(cons["consensus_count"].tolist()) == [1.0, 4.0]
+    # Both U1 (via UMI voting) and U2 (via same-clone spot polishing) revert the error at pos 2 to germline!
+    assert (cons["lr_v_substitutions"] == 0).all()
+    assert "N" not in cons.iloc[0]["sequence"]
+
+
+def test_custom_chimera_imgt_offset_expanded_clone_and_shm_trim():
+    """M1/M2/M3/M4/C3 regressions: custom chimera, IMGT g_start offset, expanded clone, bcr.shm trim, lineage traits."""
+    # M1: custom chimera threshold preserved even with mask_snps=False
+    df_ch = pd.DataFrame(
+        {
+            "spot_id": ["S1"],
+            "x_um": [0.0],
+            "y_um": [0.0],
+            "umi": ["U1"],
+            "locus": ["IGH"],
+            "clone_id": ["C1"],
+            "v_call": ["IGHV1-1*00"],
+            "j_call": ["IGHJ1*00"],
+            "junction_aa": ["CARDYYYFDYW"],
+            "productive": [True],
+            "v_alignment_mixcr": ["100|260|390|0|160|SA150GSC151TSG152AST153C|1400.0"],
+            "j_alignment_mixcr": ["0|40|50|160|200||400.0"],
+        }
+    )
+    r_ch = pp.preprocess_long_read(
+        df_ch,
+        technology="r2c2",
+        min_subreads=0,
+        mask_snps=False,
+        chimera_mut_thresh=4,
+        chimera_window=8,
+        filter_to="none",
+    )
+    assert bool(r_ch.air.iloc[0]["lr_chimera"]) and not bool(r_ch.air.iloc[0]["lr_pass_clone"])
+
+    # M3: IMGT leading '.' padding + v_germline_start does NOT double-count germline coordinates
+    germ = "ACGT" * 50
+    q_full = germ[:50] + "T" + germ[51:]  # SNP at pos 50 (G -> T)
+    q_imgt_trunc = "." * 40 + germ[40:50] + "T" + germ[51:]  # leading '.' with v_germline_start=41
+    aas = "ACDEFGHIKLMN"
+    imgt_df = pd.DataFrame(
+        [
+            {
+                "locus": "TRB",
+                "v_call": "TRBV9*01",
+                "j_call": f"TRBJ1-{(i % 4) + 1}*01",
+                "junction_aa": f"CASS{aas[i]}{aas[(i + 3) % 12]}{aas[(i + 6) % 12]}QYF",
+                "v_sequence_alignment": q_full if i < 6 else q_imgt_trunc,
+                "v_germline_alignment": germ,
+                "v_germline_start": 1 if i < 6 else 41,
+            }
+            for i in range(12)
+        ]
+    )
+    snps_imgt = pp.discover_germline_snps(imgt_df, min_covering_clones=5, min_freq=0.50, min_v_aligned_nt=100)
+    assert len(snps_imgt) == 1 and int(snps_imgt.iloc[0]["pos"]) == 50
+    masked_imgt = pp.mask_germline_snps(imgt_df, snps_imgt)
+    assert (masked_imgt["lr_snps_masked"] == 1).all()
+
+    # M4: 1 expanded GC clone with 8 single-aa CDR3 SHM variants counts as 1 clone (no false germline SNP)
+    exp_df = pd.DataFrame(
+        [
+            {
+                "locus": "IGH",
+                "c_call": "IGHM*01",
+                "v_call": "IGHV1-80*01",
+                "j_call": "IGHJ2*01",
+                "junction_aa": f"CARDFG{aas[i]}YFDYW",
+                "v_alignment_mixcr": "50|250|390|0|200|SA120G|1500.0",
+            }
+            for i in range(8)
+        ]
+    )
+    assert len(pp.discover_germline_snps(exp_df, min_covering_clones=5, min_freq=0.50)) == 0
+
+    # M4: 0-subread 5'-extended read cannot inject unpolished 5' errors into a subread-supported UMI consensus
+    sub_df = pd.DataFrame(
+        {
+            "spot_id": ["S1", "S1"],
+            "x_um": [0.0, 0.0],
+            "y_um": [0.0, 0.0],
+            "umi": ["U1", "U1"],
+            "locus": ["IGH", "IGH"],
+            "clone_id": ["C1", "C1"],
+            "v_call": ["IGHV1-1*00", "IGHV1-1*00"],
+            "j_call": ["IGHJ1*00", "IGHJ1*00"],
+            "junction_aa": ["CARDYYYFDYW", "CARDYYYFDYW"],
+            "junction": ["TGTGCGAGAGATTACTACTACTTTGACTACTGG"] * 2,
+            "productive": [True, True],
+            "vdj_sequence": ["ACGT" * 40, "ACGT" * 60],
+            "r2c2_repeats": [8, 0],
+            "is_racon": [True, False],
+            "v_alignment_mixcr": [
+                "150|300|390|0|150||1500.0",
+                "50|300|390|0|250|SA60GSC70TSG80A|2100.0",
+            ],
+            "j_alignment_mixcr": ["0|40|50|150|190||400.0", "0|40|50|250|290||400.0"],
+        }
+    )
+    cons_sub = pp.consensus_long_reads(sub_df, level="umi")
+    assert len(cons_sub) == 1 and int(cons_sub.iloc[0]["lr_v_substitutions"]) == 0
+
+    # M2: bcr.shm in AIRR mode masks AIRR even when v_alignment_mixcr is present, and trims 5' indels/chimeras
+    g_airr = "ACGT" * 40
+    q_airr = "----" + "ACGT" * 39  # indel inside first 10 nt trimmed by trim_5prime_nt=10
+    q_airr2 = "TTTTTT" + g_airr[6:50] + "T" + g_airr[51:]  # 6-nt chimera inside TSO trim + germline SNP at pos 50
+    df_shm = pd.DataFrame(
+        {
+            "spot_id": ["S1", "S2"],
+            "v_call": ["IGHV1-1*01", "IGHV1-1*01"],
+            "c_call": ["IGHG1", "IGHG1"],
+            "consensus_count": [50, 50],
+            "v_sequence_alignment": [q_airr, q_airr2],
+            "v_germline_alignment": [g_airr, g_airr],
+            "v_alignment_mixcr": ["0|160|390|0|160||1500.0", "0|160|390|0|160||1500.0"],
+        }
+    )
+    out_shm = bcr.shm(
+        df_shm,
+        mixcr_alignment=None,
+        baseline=None,
+        min_aligned_nt=100,
+        trim_5prime_nt=10,
+        max_indels=0,
+        chimera_window=(6, 10),
+        germline_snps=[("IGHV1-1", 50, "T")],
+    )
+    assert out_shm["shm_evaluable"].tolist() == [True, True]
+    assert out_shm["shm_mismatches"].tolist() == [0, 0]
+
+    # C3: mixcr_lineage_tips validates missing traits eagerly with a helpful error
+    with pytest.raises(KeyError, match=r"bcr\.isotype"):
+        bcr.mixcr_lineage_tips(df_ch, traits=("isotype",))
+
+    # M4: rescue_tcr_v_indels still prefers stop-free TCR reads over internal-stop TCR reads inside a UMI cluster
+    tcr_pair = pd.DataFrame(
+        {
+            "spot_id": ["S1", "S1"],
+            "x_um": [0.0, 0.0],
+            "y_um": [0.0, 0.0],
+            "umi": ["U1", "U1"],
+            "locus": ["TRB", "TRB"],
+            "clone_id": ["T1", "T1"],
+            "v_call": ["TRBV1*00", "TRBV1*00"],
+            "j_call": ["TRBJ1-1*00", "TRBJ1-1*00"],
+            "junction_aa": ["CASSLGYEQYF", "CASSLGYEQYF"],
+            "junction": ["TGTGCCAGCAGCTTGGGCTACGAGCAGTACTTC"] * 2,
+            "productive": [True, True],
+            "aaSeqFR1": ["QVTL*STOP", "QVTLKPGQ"],
+            "vdj_sequence": ["ACGT" * 45, "ACGT" * 45],
+            "v_alignment_mixcr": ["100|260|390|0|160||1500.0", "100|260|390|0|160||1500.0"],
+            "j_alignment_mixcr": ["0|40|50|160|200||400.0", "0|40|50|160|200||400.0"],
+        }
+    )
+    r_tcr = pp.preprocess_long_read(
+        tcr_pair, technology="r2c2", min_subreads=0, mask_snps=False, rescue_tcr_v_indels=True
+    )
+    assert len(r_tcr.air) == 1 and bool(r_tcr.air.iloc[0]["lr_full_productive"])
+
+    # Minor 4: _none_evaluable warning reports max_indels & chimera_window exclusion counts
+    bad_ind_df = pd.DataFrame(
+        {
+            "spot_id": ["S1"],
+            "v_call": ["IGHV1-1*01"],
+            "c_call": ["IGHG1"],
+            "consensus_count": [50],
+            "v_alignment_mixcr": ["100|260|390|0|160|DC120|1400.0"],
+        }
+    )
+    with pytest.warns(bcr.SHMWarning, match="max_indels"):
+        bcr.shm(bad_ind_df, mixcr_alignment="v_alignment_mixcr", baseline=None, min_aligned_nt=100, max_indels=0)

@@ -498,7 +498,7 @@ def shm(
         work = mask_germline_snps(
             air,
             germline_snps,
-            mixcr_v_alignment=mixcr_alignment or "v_alignment_mixcr",
+            mixcr_v_alignment=mixcr_alignment if mixcr_alignment is not None else "",
             sequence_alignment=sequence_alignment,
             germline_alignment=germline_alignment,
             v_key=v_key,
@@ -515,6 +515,7 @@ def shm(
         missing = [c for c in need if c not in work.columns]
         if missing:
             raise KeyError(f"shm: column(s) {missing} not in the table")
+        from spaclone.io.mixcr import _mutations as _mixcr_muts
         from spaclone.io.mixcr import parse_mixcr_alignment
 
         pv = parse_mixcr_alignment(work[mixcr_alignment], trim_5prime_nt=trim, skip_ambiguous=skip_ambiguous)
@@ -523,17 +524,53 @@ def shm(
         n_indels = pv["deletions"].fillna(0).to_numpy(dtype=np.int64) + pv["insertions"].fillna(0).to_numpy(
             dtype=np.int64
         )
-        if chimera_window is not None:
+        if (max_indels is not None and (trim > 0).any()) or chimera_window is not None:
             from spaclone.pp.longread import _has_chimera_burst, _parse_mixcr_first
 
-            mt, wn = int(chimera_window[0]), int(chimera_window[1])
-            is_chimera = np.array(
-                [
-                    _has_chimera_burst([p for p, _, _ in _parse_mixcr_first(v)[6]], mut_thresh=mt, window=wn)
-                    for v in work[mixcr_alignment].to_numpy(dtype=object)
-                ],
-                dtype=bool,
-            )
+            mt, wn = (int(chimera_window[0]), int(chimera_window[1])) if chimera_window is not None else (6, 10)
+            vals_m = work[mixcr_alignment].to_numpy(dtype=object)
+            if chimera_window is not None:
+                is_chimera = np.zeros(len(work), dtype=bool)
+            for i, (v, t) in enumerate(zip(vals_m, trim, strict=True)):
+                r0, _r1, _rl, _al_i, _ns, _ni, subs_i, _mi, first_hit = _parse_mixcr_first(v)
+                if t > 0 and first_hit:
+                    parts_h = first_hit.split("|")
+                    ev = _mixcr_muts(parts_h[5]) if len(parts_h) >= 6 and parts_h[5] else []
+                    dp = np.array(sorted(e[1] for e in ev if e[0] == "D"), dtype=np.int64)
+                    ip = np.array(sorted(e[1] for e in ev if e[0] == "I"), dtype=np.int64)
+                    if max_indels is not None:
+                        d_keep = (
+                            int(
+                                (
+                                    (dp - r0)
+                                    + np.searchsorted(ip, dp, side="right")
+                                    - np.searchsorted(dp, dp, side="left")
+                                    >= t
+                                ).sum()
+                            )
+                            if len(dp)
+                            else 0
+                        )
+                        i_keep = (
+                            int(
+                                (
+                                    (ip - r0)
+                                    + np.arange(len(ip), dtype=np.int64)
+                                    - np.searchsorted(dp, ip, side="left")
+                                    >= t
+                                ).sum()
+                            )
+                            if len(ip)
+                            else 0
+                        )
+                        n_indels[i] = d_keep + i_keep
+                    if is_chimera is not None and subs_i:
+                        sp = np.array([p for p, _, _ in subs_i], dtype=np.int64)
+                        so = (sp - r0) + np.searchsorted(ip, sp, side="right") - np.searchsorted(dp, sp, side="left")
+                        kept_pos = [int(p) for p, k in zip(sp, so >= t, strict=True) if k]
+                        is_chimera[i] = _has_chimera_burst(kept_pos, mut_thresh=mt, window=wn)
+                elif is_chimera is not None and subs_i:
+                    is_chimera[i] = _has_chimera_burst([p for p, _, _ in subs_i], mut_thresh=mt, window=wn)
         if region == "V_J":
             pj = parse_mixcr_alignment(work[mixcr_j_alignment], skip_ambiguous=skip_ambiguous)
             al = al + pj["aligned_nt"].fillna(0).to_numpy(dtype=np.int64)
@@ -556,9 +593,31 @@ def shm(
         if max_indels is not None or chimera_window is not None:
             from spaclone.pp.longread import _airr_gap_and_indel_metrics, _has_chimera_burst
 
+            lo_reg = 0 if start is None else start - 1
+
+            def _trim_airr_slice(qv: Any, gv: Any, t: int) -> tuple[Any, Any]:
+                if not isinstance(qv, str) or not isinstance(gv, str):
+                    return qv, gv
+                qs = qv[lo_reg:end]
+                gs = gv[lo_reg:end]
+                if t <= 0:
+                    return qs, gs
+                seen = 0
+                cut = len(qs)
+                for idx_c, ch in enumerate(qs):
+                    if ch not in "-.":
+                        seen += 1
+                        if seen > t:
+                            cut = idx_c
+                            break
+                return qs[cut:], gs[cut:]
+
             q_arr = work[sequence_alignment].to_numpy(dtype=object)
             g_arr = work[germline_alignment].to_numpy(dtype=object)
-            parsed_airr = [_airr_gap_and_indel_metrics(qv, gv) for qv, gv in zip(q_arr, g_arr, strict=True)]
+            parsed_airr = [
+                _airr_gap_and_indel_metrics(*_trim_airr_slice(qv, gv, int(t)))
+                for qv, gv, t in zip(q_arr, g_arr, trim, strict=True)
+            ]
             n_indels = np.array([x[1] for x in parsed_airr], dtype=np.int64)
             if chimera_window is not None:
                 mt, wn = int(chimera_window[0]), int(chimera_window[1])
@@ -604,7 +663,20 @@ def shm(
     evaluable = passes & np.isfinite(base)
     if len(work) and not evaluable.any():
         warnings.warn(
-            _none_evaluable(reads, al, base, min_reads, min_reads_rule, min_aligned_nt, baseline, key_added),
+            _none_evaluable(
+                reads,
+                al,
+                base,
+                min_reads,
+                min_reads_rule,
+                min_aligned_nt,
+                baseline,
+                key_added,
+                n_indels=n_indels,
+                max_indels=max_indels,
+                is_chimera=is_chimera,
+                chimera_window=chimera_window,
+            ),
             stacklevel=2,
         )
     out = air.copy()
@@ -656,6 +728,11 @@ def _none_evaluable(
     min_aligned_nt: int,
     baseline: str | None,
     key: str,
+    *,
+    n_indels: np.ndarray | None = None,
+    max_indels: int | None = None,
+    is_chimera: np.ndarray | None = None,
+    chimera_window: tuple[int, int] | None = None,
 ) -> SHMWarning:
     """The warning when :func:`shm` finds no evaluable record: why, and what to change (``.reasons``: the counts)."""
     n = len(reads)
@@ -664,6 +741,16 @@ def _none_evaluable(
     parts = [f"{few_reads:,} below min_reads={min_reads:g} ({rule}; at most {top:g} reads per record)"]
     parts.append(f"{short:,} with fewer than min_aligned_nt={min_aligned_nt} aligned V nucleotides")
     fixes = ["min_reads", "min_aligned_nt"]
+    if max_indels is not None and n_indels is not None:
+        bad_ind = int((n_indels > int(max_indels)).sum())
+        if bad_ind:
+            parts.append(f"{bad_ind:,} with more than max_indels={int(max_indels)} V indels")
+            fixes.append("max_indels")
+    if chimera_window is not None and is_chimera is not None:
+        bad_ch = int(is_chimera.sum())
+        if bad_ch:
+            parts.append(f"{bad_ch:,} flagged as chimera (chimera_window={tuple(int(x) for x in chimera_window)})")
+            fixes.append("chimera_window")
     if baseline == "allele":
         parts.append(f"{int((~np.isfinite(base)).sum()):,} whose V allele has no baseline")
         fixes.append("baseline_fallback")
