@@ -60,6 +60,24 @@ _ALIGNMENT_COLUMNS = {
     "allJAlignments": "j_alignment_mixcr",
     "allCAlignments": "c_alignment_mixcr",
 }
+_LR_QC_COLUMNS = (
+    "descrsR1",
+    "best_edit_distance",
+    "len_cDNA",
+    "nSeqFR1",
+    "nSeqCDR1",
+    "nSeqFR2",
+    "nSeqCDR2",
+    "nSeqFR3",
+    "nSeqFR4",
+    "aaSeqFR1",
+    "aaSeqCDR1",
+    "aaSeqFR2",
+    "aaSeqCDR2",
+    "aaSeqFR3",
+)
+_LR_NSEQ_COLS = ("nSeqFR1", "nSeqCDR1", "nSeqFR2", "nSeqCDR2", "nSeqFR3", "nSeqCDR3", "nSeqFR4")
+_LR_FR_AA_COLS = ("aaSeqFR1", "aaSeqCDR1", "aaSeqFR2", "aaSeqCDR2", "aaSeqFR3")
 
 
 def tissue_beads(
@@ -141,7 +159,7 @@ def read_airspace(
     *,
     loci: Sequence[str] | None = None,
     collapse: Literal["molecule"] | None = "molecule",
-    representative: Literal["modal", "first"] = "modal",
+    representative: Literal["modal", "first", "best"] = "modal",
     scale_um: float = CURIO_UM,
     tissue_min_counts: float = 100,
     tissue_min_neighbours: int = 15,
@@ -149,6 +167,7 @@ def read_airspace(
     keep_x: bool = True,
     library_id: str | None = None,
     alignments: bool | Literal["auto"] = "auto",
+    long_read_qc: bool = False,
     min_overlap: float = 0.5,
     unmatched: Literal["drop", "error"] = "drop",
 ) -> SpatialAIR:
@@ -169,7 +188,8 @@ def read_airspace(
         Which read describes a molecule: ``"modal"`` (default) the first read carrying the molecule's most frequent
         CDR3 (ties: the alphabetically first CDR3, as :meth:`pandas.Series.mode`); ``"first"`` the molecule's first
         read in file order (``drop_duplicates(["barcode", "umi", "receptor_type"])``, as in the archive's X1 / X3 /
-        X5 scripts). They differ for the ~1% of molecules whose reads disagree.
+        X5 scripts); ``"best"`` prefers indel-free, full-V(D)J productive, R2C2 subread-supported, longest-V reads
+        within the modal CDR3 (or overall when CDR3s tie).
     scale_um
         Micrometres per bead coordinate unit (0.65).
     tissue_min_counts, tissue_min_neighbours, tissue_radius_um
@@ -189,6 +209,12 @@ def read_airspace(
         :func:`spaclone.bcr.hotspot_workflow`. ``"auto"`` (default): kept when the clone table has them (the GEO
         tables do); ``True``: required (``ValueError`` without ``allVAlignments``); ``False``: left out (half the
         memory of the table).
+    long_read_qc
+        When ``True``, also read long-read quality columns present in the AIR-SPACE clone table (``descrsR1`` C3POa
+        subread repeat count / read quality / racon polish flag, ``best_edit_distance``, ``len_cDNA``, FR1–FR3
+        frameshift/stop check ``full_vdj_productive``, and reconstructed ungapped covered ``vdj_sequence`` from
+        ``nSeqFR1..nSeqFR4``), ready for :func:`spaclone.pp.preprocess_long_read`. Default ``False`` keeps the
+        historical column set unchanged.
     min_overlap
         Smallest share of the clone table's distinct bead barcodes that must be beads of the h5ad; below it the two
         files are taken to come from different samples and a ``ValueError`` gives examples from both.
@@ -228,8 +254,8 @@ def read_airspace(
     """
     if collapse not in ("molecule", None):
         raise ValueError("collapse must be 'molecule' or None")
-    if representative not in ("modal", "first"):
-        raise ValueError("representative must be 'modal' or 'first'")
+    if representative not in ("modal", "first", "best"):
+        raise ValueError("representative must be 'modal', 'first' or 'best'")
     if not (scale_um > 0 and np.isfinite(scale_um)):
         raise ValueError("scale_um must be positive")
     if not 0 <= min_overlap <= 1:
@@ -284,6 +310,9 @@ def read_airspace(
     if not isinstance(alignments, str) and alignments and "allVAlignments" not in aln:
         raise ValueError("alignments=True: the clone table has no allVAlignments column")
     use += aln
+    need_lr_cols = bool(long_read_qc) or (representative == "best")
+    lr_cols = [c for c in _LR_QC_COLUMNS if c in head.columns and c not in use] if need_lr_cols else []
+    use += lr_cols
     for need in _REQUIRED:
         if need not in use:
             raise ValueError(f"the clone table lacks column {need!r}")
@@ -300,6 +329,32 @@ def read_airspace(
         M = M[M["receptor_type"].isin([str(lc).upper() for lc in loci]).to_numpy(dtype=bool)]
     M = M.reset_index(drop=True)
     n_kept = len(M)
+    if need_lr_cols and n_kept:
+        from spaclone.pp.longread import _parse_mixcr_first, parse_c3poa_header
+
+        bad_fr = np.zeros(n_kept, dtype=bool)
+        for c in _LR_FR_AA_COLS:
+            if c in M.columns:
+                s = M[c].astype("string").fillna("")
+                s = s.where(s != "region_not_covered", "")
+                bad_fr |= s.str.contains(r"[*_]", regex=True).to_numpy(dtype=bool)
+        M["_full_vdj_prod"] = _productive_from_cdr3(M["aaSeqCDR3"].to_numpy(dtype=object)) & (~bad_fr)
+        if "allVAlignments" in M.columns:
+            parsed_v = [_parse_mixcr_first(v) for v in M["allVAlignments"].to_numpy(dtype=object)]
+            M["_v_indels"] = np.array([x[5] for x in parsed_v], dtype=np.int64)
+            M["_v_aligned"] = np.array([x[3] for x in parsed_v], dtype=np.int64)
+        else:
+            M["_v_indels"] = np.zeros(n_kept, dtype=np.int64)
+            M["_v_aligned"] = np.zeros(n_kept, dtype=np.int64)
+        if "descrsR1" in M.columns:
+            ph = parse_c3poa_header(M["descrsR1"])
+            M["_r2c2_reps"] = ph["lr_subread_count"].to_numpy(dtype=float)
+            M["_r2c2_qual"] = ph["lr_read_qual"].to_numpy(dtype=float)
+            M["_is_racon"] = ph["lr_is_polished"].to_numpy(dtype=bool)
+        else:
+            M["_r2c2_reps"] = np.full(n_kept, np.nan, dtype=float)
+            M["_r2c2_qual"] = np.full(n_kept, np.nan, dtype=float)
+            M["_is_racon"] = np.zeros(n_kept, dtype=bool)
     if collapse == "molecule":
         gid = M.groupby(["barcode", "umi", "receptor_type"], sort=False, dropna=False).ngroup().to_numpy()
         n_mol = int(gid.max()) + 1 if len(gid) else 0
@@ -307,9 +362,24 @@ def read_airspace(
             cdr3_codes, _ = pd.factorize(M["aaSeqCDR3"], sort=True)
             best = modal_codes(gid, cdr3_codes, n_mol)
             flag = (cdr3_codes == best[gid]) | (best[gid] < 0)
+            order = np.lexsort((np.arange(len(M)), ~flag, gid))
+        elif representative == "best":
+            cdr3_codes, _ = pd.factorize(M["aaSeqCDR3"], sort=True)
+            best = modal_codes(gid, cdr3_codes, n_mol)
+            flag = (cdr3_codes == best[gid]) | (best[gid] < 0)
+            if n_kept:
+                no_ind = M["_v_indels"].to_numpy(dtype=np.int64) == 0
+                fprod = M["_full_vdj_prod"].to_numpy(dtype=bool)
+                rep_ok = np.nan_to_num(M["_r2c2_reps"].to_numpy(dtype=float), nan=-1.0) >= 1.0
+                racon = M["_is_racon"].to_numpy(dtype=bool)
+                valn = M["_v_aligned"].to_numpy(dtype=np.int64)
+                rqual = np.nan_to_num(M["_r2c2_qual"].to_numpy(dtype=float), nan=-1.0)
+                order = np.lexsort((np.arange(len(M)), -rqual, -valn, ~racon, ~rep_ok, ~fprod, ~no_ind, ~flag, gid))
+            else:
+                order = np.zeros(0, dtype=np.int64)
         else:
             flag = np.ones(len(M), dtype=bool)
-        order = np.lexsort((np.arange(len(M)), ~flag, gid))
+            order = np.lexsort((np.arange(len(M)), ~flag, gid))
         g_sorted = gid[order]
         firsts = order[np.r_[True, g_sorted[1:] != g_sorted[:-1]]] if len(order) else np.zeros(0, np.int64)
         rep = np.empty(n_mol, dtype=np.int64)
@@ -384,6 +454,34 @@ def read_airspace(
         air["n_clones_in_molecule"] = R["_n_clones"].to_numpy(dtype=np.int64)
     elif "readId" in R.columns:
         air["read_id"] = col("readId")
+    if long_read_qc:
+        air["full_vdj_productive"] = (
+            R["_full_vdj_prod"].to_numpy(dtype=bool)
+            if "_full_vdj_prod" in R.columns
+            else air[S.PRODUCTIVE].to_numpy(dtype=bool)
+        )
+        air["r2c2_repeats"] = (
+            R["_r2c2_reps"].to_numpy(dtype=float) if "_r2c2_reps" in R.columns else np.full(len(R), np.nan)
+        )
+        air["r2c2_qual"] = (
+            R["_r2c2_qual"].to_numpy(dtype=float) if "_r2c2_qual" in R.columns else np.full(len(R), np.nan)
+        )
+        air["is_racon"] = (
+            R["_is_racon"].to_numpy(dtype=bool) if "_is_racon" in R.columns else np.zeros(len(R), dtype=bool)
+        )
+        if "best_edit_distance" in R.columns:
+            ed = R["best_edit_distance"].astype("string").str.extract(r"(\d+)", expand=False)
+            air["barcode_edit_distance"] = pd.to_numeric(ed, errors="coerce").to_numpy(dtype=float)
+        if "len_cDNA" in R.columns:
+            air["len_cDNA"] = pd.to_numeric(R["len_cDNA"], errors="coerce").to_numpy(dtype=float)
+        nseq_present = [c for c in _LR_NSEQ_COLS if c in R.columns]
+        if nseq_present:
+            parts_n = []
+            for c in nseq_present:
+                s = R[c].astype("string").fillna("")
+                s = s.where(s != "region_not_covered", "")
+                parts_n.append(s.to_numpy(dtype=object))
+            air["vdj_sequence"] = ["".join(str(x) for x in tup).upper() for tup in zip(*parts_n, strict=True)]
     meta: dict[str, Any] = {
         "reader": "read_airspace",
         "technology": "AIR-SPACE (Curio Seeker + R2C2 nanopore)",

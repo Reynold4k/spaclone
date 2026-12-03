@@ -202,6 +202,19 @@ aggregation to spots, bins or cells, and coordinates.
 | [`v_families`](#spaclone.pp.v_families) | Set of V families (or genes) named in each V call. |
 | [`VariantMerge`](#spaclone.pp.VariantMerge) | Result of `merge_error_variants` (unpack as `merged, variants = merge_error_variants(air)`). |
 
+### Long-read BCR and TCR preprocessing
+
+| Name | Summary |
+|---|---|
+| [`collapse_neighbor_bleedover`](#spaclone.pp.collapse_neighbor_bleedover) | Collapse spatially adjacent spots carrying an identical receptor sequence to one representative spot. |
+| [`consensus_long_reads`](#spaclone.pp.consensus_long_reads) | Cluster and build consensus sequences/alignments for long-read spatial BCR/TCR data. |
+| [`discover_germline_snps`](#spaclone.pp.discover_germline_snps) | Discover candidate donor germline SNPs using coverage-aware clone frequency in zero/low-SHM controls. |
+| [`long_read_qc`](#spaclone.pp.long_read_qc) | Compute standardized long-read quality metrics for MiXCR or AIRR receptor tables. |
+| [`mask_germline_snps`](#spaclone.pp.mask_germline_snps) | Mask discovered or supplied germline SNPs from MiXCR or AIRR V alignments. |
+| [`parse_c3poa_header`](#spaclone.pp.parse_c3poa_header) | Parse C3POa / R2C2 FASTA description headers (such as AIR-SPACE `descrsR1`). |
+| [`preprocess_long_read`](#spaclone.pp.preprocess_long_read) | End-to-end long-read preprocessing for spatial BCR and TCR repertoires. |
+| [`LongReadResult`](#spaclone.pp.LongReadResult) | Output of `preprocess_long_read`. |
+
 ### Barcode sinks
 
 | Name | Summary |
@@ -485,8 +498,10 @@ end-to-end workflows: CSR/SHM hotspots with their overlap regions, and lineage t
 
 | Name | Summary |
 |---|---|
+| [`build_longread_trees`](#spaclone.bcr.build_longread_trees) | Infer germline-rooted B-cell lineage trees directly from MiXCR long-read V alignments (e.g. AIR-SPACE). |
 | [`build_trees`](#spaclone.bcr.build_trees) | Germline-rooted lineage trees, one per clone, in pure Python. |
 | [`compare_trees`](#spaclone.bcr.compare_trees) | Robinson-Foulds distance and divergence correlation between two trees of the same tips. |
+| [`mixcr_lineage_tips`](#spaclone.bcr.mixcr_lineage_tips) | Build germline-register tip sequences from MiXCR V alignments (e.g. long-read AIR-SPACE tables). |
 | [`parsimony_score`](#spaclone.bcr.parsimony_score) | Parsimony length of a given tree topology on given tip sequences (e.g. to score a dowser tree). |
 | [`read_trees`](#spaclone.bcr.read_trees) | Read lineage trees from Newick strings or files, IgPhyML / Change-O tables, or dowser node tables. |
 | [`tip_table`](#spaclone.bcr.tip_table) | One row per input tip of every tree, ready for the lineage tests of `spaclone.tl`. |
@@ -1072,6 +1087,14 @@ Bridge to IgBLAST, Change-O, SHazaM and dowser round trips (programs installed s
       pp.merge_error_variants
       pp.v_families
       pp.VariantMerge
+      pp.collapse_neighbor_bleedover
+      pp.consensus_long_reads
+      pp.discover_germline_snps
+      pp.long_read_qc
+      pp.mask_germline_snps
+      pp.parse_c3poa_header
+      pp.preprocess_long_read
+      pp.LongReadResult
       pp.barcode_sinks
       pp.spot_multiplicity
       pp.BarcodeSinks
@@ -1207,8 +1230,10 @@ Bridge to IgBLAST, Change-O, SHazaM and dowser round trips (programs installed s
       bcr.SpectrumResult
       bcr.IMGT_REGIONS
       bcr.CODON_TABLE
+      bcr.build_longread_trees
       bcr.build_trees
       bcr.compare_trees
+      bcr.mixcr_lineage_tips
       bcr.parsimony_score
       bcr.read_trees
       bcr.tip_table

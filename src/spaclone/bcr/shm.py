@@ -360,6 +360,9 @@ def shm(
     min_excess: float = 3,
     trim_5prime_nt: Any = 0,
     skip_ambiguous: bool = True,
+    max_indels: int | None = None,
+    germline_snps: pd.DataFrame | Sequence[tuple[str, int, str]] | set[tuple[str, int, str]] | None = None,
+    chimera_window: tuple[int, int] | None = None,
     mixcr_alignment: str | None = None,
     mixcr_j_alignment: str | None = None,
     v_key: str = S.V_CALL,
@@ -409,6 +412,18 @@ def shm(
         record (see :func:`tso_trim`).
     skip_ambiguous
         Skip columns with non-ACGT characters; ``False`` = the archive's rule (only gaps skipped).
+    max_indels
+        Optional maximum number of V-alignment indels (deletions + insertions) allowed for a record to be
+        evaluable and enter the allele baseline (e.g. ``max_indels=0`` for long-read R2C2/ONT data, where
+        indel-bearing reads carry 10–18x inflated false-positive substitutions). ``None`` (default) applies no indel
+        filter.
+    germline_snps
+        Optional germline SNPs (DataFrame from :func:`spaclone.pp.discover_germline_snps` or iterable of
+        ``(v_gene, pos, alt)`` tuples) masked before counting substitutions and before chimera screening.
+    chimera_window
+        Optional ``(mut_thresh, window_nt)`` tuple (e.g. ``(6, 10)``, matching SHazaM ``slideWindowDb`` / SIRUP)
+        flagging records with ``>= mut_thresh`` V substitutions within ``window_nt`` nucleotides as PCR chimeras
+        (excluded from ``{key}_evaluable``). ``None`` (default) skips chimera filtering.
     mixcr_alignment
         Column with MiXCR alignment strings of the V gene (``allVAlignments`` / ``bestVAlignment``, e.g. from
         :func:`spaclone.io.read_airspace` with ``alignments=True``) to use instead of the AIRR alignment strings:
@@ -471,53 +486,104 @@ def shm(
             raise ValueError(f"region must be 'V', 'V_J' or (start, end), got {region!r}") from err
     if baseline not in ("allele", None):
         raise ValueError(f"baseline must be 'allele' or None, got {baseline!r}")
-    trim = _per_record(trim_5prime_nt, len(air), air, "trim_5prime_nt")
+    if max_indels is not None and max_indels < 0:
+        raise ValueError(f"max_indels must be >= 0 or None, got {max_indels!r}")
+    if chimera_window is not None:
+        if len(chimera_window) != 2 or int(chimera_window[0]) < 2 or int(chimera_window[1]) < 2:
+            raise ValueError(f"chimera_window must be (mut_thresh >= 2, window_nt >= 2), got {chimera_window!r}")
+    work = air
+    if germline_snps is not None:
+        from spaclone.pp.longread import mask_germline_snps
+
+        work = mask_germline_snps(
+            air,
+            germline_snps,
+            mixcr_v_alignment=mixcr_alignment or "v_alignment_mixcr",
+            sequence_alignment=sequence_alignment,
+            germline_alignment=germline_alignment,
+            v_key=v_key,
+        )
+    trim = _per_record(trim_5prime_nt, len(work), work, "trim_5prime_nt")
+    n_indels: np.ndarray | None = None
+    is_chimera: np.ndarray | None = None
     if mixcr_alignment is not None:
         if not isinstance(region, str):
             raise ValueError("region=(start, end) needs AIRR alignment strings, not MiXCR alignments")
         need = [mixcr_alignment] + ([mixcr_j_alignment] if region == "V_J" else [])
         if region == "V_J" and mixcr_j_alignment is None:
             raise ValueError("region='V_J' with mixcr_alignment needs mixcr_j_alignment")
-        missing = [c for c in need if c not in air.columns]
+        missing = [c for c in need if c not in work.columns]
         if missing:
             raise KeyError(f"shm: column(s) {missing} not in the table")
         from spaclone.io.mixcr import parse_mixcr_alignment
 
-        pv = parse_mixcr_alignment(air[mixcr_alignment], trim_5prime_nt=trim, skip_ambiguous=skip_ambiguous)
+        pv = parse_mixcr_alignment(work[mixcr_alignment], trim_5prime_nt=trim, skip_ambiguous=skip_ambiguous)
         al = pv["aligned_nt"].fillna(0).to_numpy(dtype=np.int64)
         mm = pv["substitutions"].fillna(0).to_numpy(dtype=np.int64)
+        n_indels = pv["deletions"].fillna(0).to_numpy(dtype=np.int64) + pv["insertions"].fillna(0).to_numpy(
+            dtype=np.int64
+        )
+        if chimera_window is not None:
+            from spaclone.pp.longread import _has_chimera_burst, _parse_mixcr_first
+
+            mt, wn = int(chimera_window[0]), int(chimera_window[1])
+            is_chimera = np.array(
+                [
+                    _has_chimera_burst([p for p, _, _ in _parse_mixcr_first(v)[6]], mut_thresh=mt, window=wn)
+                    for v in work[mixcr_alignment].to_numpy(dtype=object)
+                ],
+                dtype=bool,
+            )
         if region == "V_J":
-            pj = parse_mixcr_alignment(air[mixcr_j_alignment], skip_ambiguous=skip_ambiguous)
+            pj = parse_mixcr_alignment(work[mixcr_j_alignment], skip_ambiguous=skip_ambiguous)
             al = al + pj["aligned_nt"].fillna(0).to_numpy(dtype=np.int64)
             mm = mm + pj["substitutions"].fillna(0).to_numpy(dtype=np.int64)
     else:
         need = [sequence_alignment, germline_alignment] + (
             [j_sequence_alignment, j_germline_alignment] if region == "V_J" else []
         )
-        missing = [c for c in need if c not in air.columns]
+        missing = [c for c in need if c not in work.columns]
         if missing:
             raise KeyError(f"shm: column(s) {missing} not in the table")
         al, mm = count_mismatches(
-            air[sequence_alignment],
-            air[germline_alignment],
+            work[sequence_alignment],
+            work[germline_alignment],
             start=start,
             end=end,
             trim_5prime_nt=trim,
             skip_ambiguous=skip_ambiguous,
         )
+        if max_indels is not None or chimera_window is not None:
+            from spaclone.pp.longread import _airr_gap_and_indel_metrics, _has_chimera_burst
+
+            q_arr = work[sequence_alignment].to_numpy(dtype=object)
+            g_arr = work[germline_alignment].to_numpy(dtype=object)
+            parsed_airr = [_airr_gap_and_indel_metrics(qv, gv) for qv, gv in zip(q_arr, g_arr, strict=True)]
+            n_indels = np.array([x[1] for x in parsed_airr], dtype=np.int64)
+            if chimera_window is not None:
+                mt, wn = int(chimera_window[0]), int(chimera_window[1])
+                is_chimera = np.array(
+                    [_has_chimera_burst([p for p, _, _ in x[5]], mut_thresh=mt, window=wn) for x in parsed_airr],
+                    dtype=bool,
+                )
         if region == "V_J":
             al_j, mm_j = count_mismatches(
-                air[j_sequence_alignment], air[j_germline_alignment], skip_ambiguous=skip_ambiguous
+                work[j_sequence_alignment], work[j_germline_alignment], skip_ambiguous=skip_ambiguous
             )
             al, mm = al + al_j, mm + mm_j
-    min_reads, min_reads_rule = _auto_min_reads(min_reads, air)
-    reads = _reads(air, reads_key, min_reads)
+    min_reads, min_reads_rule = _auto_min_reads(min_reads, work)
+    reads = _reads(work, reads_key, min_reads)
     passes = (reads >= min_reads) & (al >= min_aligned_nt)
+    if max_indels is not None and n_indels is not None:
+        passes &= n_indels <= int(max_indels)
+    if is_chimera is not None:
+        passes &= ~is_chimera
     if baseline == "allele":
+        al_for_base = np.where(passes, al, 0) if (max_indels is not None or is_chimera is not None) else al
         tab = allele_baseline(
-            air,
+            work,
             mm,
-            aligned_nt=al,
+            aligned_nt=al_for_base,
             baseline_isotypes=baseline_isotypes,
             min_baseline_n=min_baseline_n,
             min_reads=min_reads,
@@ -528,15 +594,15 @@ def shm(
             isotype_key=isotype_key,
             c_key=c_key,
         )
-        base = air[v_key].map(tab.baseline).to_numpy(dtype=float)
-        source = air[v_key].map(tab.source).fillna("none").to_numpy(dtype=object)
+        base = work[v_key].map(tab.baseline).to_numpy(dtype=float)
+        source = work[v_key].map(tab.source).fillna("none").to_numpy(dtype=object)
     else:
         tab = None
-        base = np.zeros(len(air))
-        source = np.full(len(air), "off", dtype=object)
+        base = np.zeros(len(work))
+        source = np.full(len(work), "off", dtype=object)
     excess = mm - base
     evaluable = passes & np.isfinite(base)
-    if len(air) and not evaluable.any():
+    if len(work) and not evaluable.any():
         warnings.warn(
             _none_evaluable(reads, al, base, min_reads, min_reads_rule, min_aligned_nt, baseline, key_added),
             stacklevel=2,
@@ -552,6 +618,10 @@ def shm(
     out[f"{k}_excess"] = excess
     out[f"{k}_evaluable"] = evaluable
     out[f"{k}_mutated"] = evaluable & (excess >= min_excess)
+    if n_indels is not None and (max_indels is not None):
+        out[f"{k}_indels"] = n_indels
+    if is_chimera is not None:
+        out[f"{k}_chimera"] = is_chimera
     params = {
         "sequence_alignment": sequence_alignment,
         "germline_alignment": germline_alignment,
@@ -566,6 +636,8 @@ def shm(
         "min_aligned_nt": min_aligned_nt,
         "min_excess": min_excess,
         "skip_ambiguous": skip_ambiguous,
+        "max_indels": max_indels,
+        "chimera_window": tuple(int(x) for x in chimera_window) if chimera_window is not None else None,
         "trimmed_records": int((trim > 0).sum()),
         "n_alleles_with_baseline": int(tab["baseline"].notna().sum()) if tab is not None else 0,
         "n_evaluable": int(evaluable.sum()),

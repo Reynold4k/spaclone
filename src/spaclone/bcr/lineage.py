@@ -52,8 +52,10 @@ __all__ = [
     "GERMLINE",
     "LineageTree",
     "LineageTrees",
+    "build_longread_trees",
     "build_trees",
     "compare_trees",
+    "mixcr_lineage_tips",
     "parsimony_score",
     "read_trees",
     "tip_table",
@@ -1318,3 +1320,345 @@ def compare_trees(
         "tips": float(len(common)),
         "div_cor": cor,
     }
+
+
+# -------------------------------------------------------------------------------------- long-read MiXCR lineages
+
+
+def mixcr_lineage_tips(
+    air: pd.DataFrame,
+    *,
+    clone_key: str = S.CLONE,
+    mixcr_v_alignment: str = "v_alignment_mixcr",
+    spot_key: str = S.SPOT,
+    v_key: str = S.V_CALL,
+    x_key: str = S.X,
+    y_key: str = S.Y,
+    reads_key: str = S.READS,
+    traits: Sequence[str] = (),
+    min_aligned_nt: int = 100,
+    max_indels: int = 0,
+    noise_min_spots: int = 2,
+    min_site_coverage: float = 0.0,
+    min_tips: int = 3,
+    min_sites: int = 1,
+    include_junction: bool = False,
+    junction_key: str = S.JUNCTION,
+    germline_snps: pd.DataFrame | Sequence[tuple[str, int, str]] | set[tuple[str, int, str]] | None = None,
+) -> pd.DataFrame:
+    """Build germline-register tip sequences from MiXCR V alignments (e.g. long-read AIR-SPACE tables).
+
+    Unlike :func:`spaclone.bcr.lineage_workflow`, which requires full-length contig sequences and AIRR
+    ``v_sequence_alignment`` / ``v_germline_alignment`` strings, this helper reconstructs a germline-aligned
+    nucleotide register directly from MiXCR's ``v_alignment_mixcr`` coordinate-and-mutation strings (supporting
+    5'-truncated 3'-captured long reads by encoding uncovered 5' positions as ``N``, never gaps).
+
+    Parameters
+    ----------
+    air
+        Receptor table (ideally already preprocessed with :func:`spaclone.pp.preprocess_long_read` and locus-merged
+        or spot-level) containing ``mixcr_v_alignment``, ``clone_key``, ``spot_key`` and coordinates.
+    clone_key, mixcr_v_alignment, spot_key, v_key, x_key, y_key, reads_key
+        Column names.
+    traits
+        Additional columns of ``air`` to carry onto the tip table (e.g. ``("isotype", "location")``).
+    min_aligned_nt, max_indels
+        Per-record V coverage and indel limits (default: >= 100 aligned V nt, 0 indels).
+    noise_min_spots
+        Variant cleaning rule (matching :func:`spaclone.bcr.lineage_workflow` L4): keep a non-germline V base at a
+        germline position only when observed in at least ``noise_min_spots`` distinct spots of the clone (``1`` keeps
+        private single-spot variants).
+    min_site_coverage
+        Minimum fraction of a clone's tips that must cover a germline position for that site to enter the register
+        (``0.0`` keeps the full union V window with uncovered 5' positions masked as ``N``; ``0.8`` restricts to a
+        shared core window covered by >= 80% of tips).
+    min_tips, min_sites
+        Clones with fewer qualifying records or fewer polymorphic sites after noise cleaning are skipped.
+    include_junction
+        Append the CDR3 nucleotide sequence (``junction_key``, when uniform length within the clone) with germline
+        positions masked as ``N`` (``d_mask`` convention) so junction variants contribute to clone topology.
+    junction_key
+        CDR3 nucleotide column for ``include_junction=True``.
+    germline_snps
+        Optional germline SNPs to mask before constructing the register.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Tip table with ``clone_id``, ``sequence_id``, ``spot_id``, ``x_um``, ``y_um``, ``sequence_alignment``,
+        ``germline_alignment_d_mask``, ``mutations``, ``v_aligned_nt``, ``n_sites``, ``window_nt`` and ``traits``,
+        ready for :func:`build_trees` (with ``filter_stop=False``).
+    """
+    from spaclone.pp.clones import gene_name
+    from spaclone.pp.longread import _parse_mixcr_first, mask_germline_snps
+
+    need = [clone_key, mixcr_v_alignment, spot_key]
+    missing = [c for c in need if c not in air.columns]
+    if missing:
+        raise KeyError(f"mixcr_lineage_tips: column(s) {missing} not in the table")
+    if not 0.0 <= min_site_coverage <= 1.0:
+        raise ValueError(f"min_site_coverage must lie in [0, 1], got {min_site_coverage}")
+
+    work = (
+        mask_germline_snps(air, germline_snps, mixcr_v_alignment=mixcr_v_alignment, v_key=v_key)
+        if germline_snps is not None
+        else air
+    )
+    work = work[work[clone_key].notna()].reset_index(drop=True)
+    if len(work) == 0:
+        return pd.DataFrame(
+            columns=[
+                clone_key,
+                "sequence_id",
+                spot_key,
+                x_key,
+                y_key,
+                "sequence_alignment",
+                "germline_alignment_d_mask",
+                "mutations",
+                "v_aligned_nt",
+                "n_sites",
+                "window_nt",
+                *traits,
+            ]
+        )
+
+    parsed = [_parse_mixcr_first(v) for v in work[mixcr_v_alignment].to_numpy(dtype=object)]
+    r0 = np.array([x[0] for x in parsed], dtype=np.int64)
+    r1 = np.array([x[1] for x in parsed], dtype=np.int64)
+    al = np.array([x[3] for x in parsed], dtype=np.int64)
+    nind = np.array([x[5] for x in parsed], dtype=np.int64)
+    subs_all = [x[6] for x in parsed]
+
+    ok = (al >= min_aligned_nt) & (nind <= max_indels) & (r1 > r0)
+    if not ok.any():
+        return pd.DataFrame(
+            columns=[
+                clone_key,
+                "sequence_id",
+                spot_key,
+                x_key,
+                y_key,
+                "sequence_alignment",
+                "germline_alignment_d_mask",
+                "mutations",
+                "v_aligned_nt",
+                "n_sites",
+                "window_nt",
+                *traits,
+            ]
+        )
+
+    v_genes = (
+        gene_name(work[v_key]).fillna("").astype(str).to_numpy()
+        if v_key in work.columns
+        else np.full(len(work), "", dtype=object)
+    )
+    spots = work[spot_key].astype(str).to_numpy()
+    has_xy = x_key in work.columns and y_key in work.columns
+    xs = work[x_key].to_numpy(dtype=float) if has_xy else np.full(len(work), np.nan)
+    ys = work[y_key].to_numpy(dtype=float) if has_xy else np.full(len(work), np.nan)
+    reads = (
+        pd.to_numeric(work[reads_key], errors="coerce").fillna(1.0).to_numpy(dtype=float)
+        if reads_key in work.columns
+        else np.ones(len(work), dtype=float)
+    )
+    junc = (
+        work[junction_key].astype("string").fillna("").str.upper().to_numpy()
+        if (include_junction and junction_key in work.columns)
+        else None
+    )
+
+    out_rows: list[dict[str, Any]] = []
+    tip_counter = 0
+    for cid, pos in work.loc[ok].groupby(clone_key, sort=True).indices.items():
+        idx = work.loc[ok].index.to_numpy()[pos]
+        if len(idx) < min_tips:
+            continue
+        # Restrict to the clone's modal V gene so germline coordinates are strictly comparable
+        if v_key in work.columns:
+            vc = pd.Series(v_genes[idx]).value_counts()
+            top_v = str(vc.index[0])
+            idx = idx[v_genes[idx] == top_v]
+            if len(idx) < min_tips:
+                continue
+
+        lo = int(r0[idx].min())
+        hi = int(r1[idx].max())
+        if hi <= lo:
+            continue
+
+        # Coverage across clone tips at each germline coordinate
+        span_len = hi - lo
+        cov = np.zeros(span_len, dtype=np.int64)
+        for p in idx:
+            cov[int(r0[p]) - lo : int(r1[p]) - lo] += 1
+        min_cov_n = max(1, int(np.ceil(min_site_coverage * len(idx))))
+        valid_pos = cov >= min_cov_n
+        if not valid_pos.any():
+            continue
+
+        # Collect germline reference bases & distinct-spot support per (pos, alt)
+        ref_base: dict[int, str] = {}
+        spot_support: dict[tuple[int, str], set[str]] = {}
+        for p in idx:
+            sp_p = spots[p]
+            for gpos, rb, ab in subs_all[p]:
+                if lo <= gpos < hi and valid_pos[gpos - lo]:
+                    ref_base.setdefault(gpos, rb)
+                    key = (gpos, ab)
+                    if key not in spot_support:
+                        spot_support[key] = set()
+                    spot_support[key].add(sp_p)
+
+        # Keep variants passing noise_min_spots
+        kept_vars = {k for k, sp_set in spot_support.items() if len(sp_set) >= noise_min_spots}
+        var_positions = sorted({gpos for gpos, _ in kept_vars})
+        if len(var_positions) < min_sites:
+            continue
+
+        # Build compact register over all valid_pos (or variant sites + conserved 'C' anchor columns).
+        # Conserved sites use 'C' (which can never form TAA/TAG/TGA stop codons); uncovered 5' sites use 'N'.
+        active_coords = np.flatnonzero(valid_pos) + lo
+        coord_to_col = {int(c): k for k, c in enumerate(active_coords)}
+        w_v = len(active_coords)
+        germ_chars = ["C"] * w_v
+        for gpos in var_positions:
+            germ_chars[coord_to_col[gpos]] = ref_base[gpos]
+        germ_v = "".join(germ_chars)
+
+        use_j = False
+        j_len = 0
+        if junc is not None:
+            j_vals = [str(junc[p]) for p in idx]
+            lens = {len(s) for s in j_vals if s}
+            if len(lens) == 1 and next(iter(lens)) > 0:
+                use_j = True
+                j_len = next(iter(lens))
+        germ_full = germ_v + ("N" * j_len if use_j else "")
+
+        for p in idx:
+            tip_counter += 1
+            seq_chars = list(germ_v)
+            # Mask uncovered positions as 'N' (never '-')
+            a0, a1 = int(r0[p]), int(r1[p])
+            for col_i, gpos in enumerate(active_coords):
+                if gpos < a0 or gpos >= a1:
+                    seq_chars[col_i] = "N"
+            n_mut = 0
+            for gpos, _rb, ab in subs_all[p]:
+                if (gpos, ab) in kept_vars and gpos in coord_to_col:
+                    col_i = coord_to_col[gpos]
+                    if seq_chars[col_i] != "N":
+                        seq_chars[col_i] = ab
+                        n_mut += 1
+            seq_full = "".join(seq_chars) + (
+                str(junc[p]).ljust(j_len, "N")[:j_len] if use_j and junc is not None else ""
+            )
+            row: dict[str, Any] = {
+                clone_key: cid,
+                "sequence_id": f"lr_tip_{tip_counter}",
+                spot_key: spots[p],
+                x_key: float(xs[p]),
+                y_key: float(ys[p]),
+                reads_key: float(reads[p]),
+                "sequence_alignment": seq_full,
+                "germline_alignment_d_mask": germ_full,
+                "mutations": int(n_mut),
+                "v_aligned_nt": int(al[p]),
+                "n_sites": len(var_positions),
+                "window_nt": int(w_v),
+            }
+            for tr_col in traits:
+                if tr_col in work.columns:
+                    row[tr_col] = work.at[p, tr_col]
+            out_rows.append(row)
+
+    return pd.DataFrame(out_rows)
+
+
+def build_longread_trees(
+    air: pd.DataFrame,
+    *,
+    clone_key: str = S.CLONE,
+    mixcr_v_alignment: str = "v_alignment_mixcr",
+    method: Literal["parsimony", "nj"] = "parsimony",
+    traits: Sequence[str] = (),
+    collapse: Literal["ambiguous", "exact", "none"] = "ambiguous",
+    min_aligned_nt: int = 100,
+    max_indels: int = 0,
+    noise_min_spots: int = 2,
+    min_site_coverage: float = 0.0,
+    min_tips: int = 3,
+    min_sites: int = 1,
+    min_seqs: int = 2,
+    include_junction: bool = False,
+    germline_snps: pd.DataFrame | Sequence[tuple[str, int, str]] | set[tuple[str, int, str]] | None = None,
+    n_starts: int = 2,
+    n_ratchet: int = 4,
+    rng: RngLike = 0,
+    n_jobs: int = 1,
+    spot_key: str = S.SPOT,
+    v_key: str = S.V_CALL,
+    x_key: str = S.X,
+    y_key: str = S.Y,
+    reads_key: str = S.READS,
+) -> LineageTrees:
+    """Infer germline-rooted B-cell lineage trees directly from MiXCR long-read V alignments (e.g. AIR-SPACE).
+
+    Combines :func:`mixcr_lineage_tips` (indel-free, germline-SNP-masked, multi-spot noise-cleaned V-germline
+    registers with 5'-uncovered bases encoded as ``N``) with :func:`build_trees` (maximum parsimony or neighbour
+    joining, ``filter_stop=False`` since full-V(D)J productivity is verified during long-read QC).
+
+    Parameters
+    ----------
+    air
+        Receptor table containing ``mixcr_v_alignment`` and ``clone_key``.
+    clone_key, mixcr_v_alignment, spot_key, v_key, x_key, y_key, reads_key
+        Column names.
+    method, traits, collapse, min_seqs, n_starts, n_ratchet, rng, n_jobs
+        Passed to :func:`build_trees`.
+    min_aligned_nt, max_indels, noise_min_spots, min_site_coverage, min_tips, min_sites, include_junction, germline_snps
+        Passed to :func:`mixcr_lineage_tips`.
+
+    Returns
+    -------
+    LineageTrees
+    """
+    tips = mixcr_lineage_tips(
+        air,
+        clone_key=clone_key,
+        mixcr_v_alignment=mixcr_v_alignment,
+        spot_key=spot_key,
+        v_key=v_key,
+        x_key=x_key,
+        y_key=y_key,
+        reads_key=reads_key,
+        traits=traits,
+        min_aligned_nt=min_aligned_nt,
+        max_indels=max_indels,
+        noise_min_spots=noise_min_spots,
+        min_site_coverage=min_site_coverage,
+        min_tips=min_tips,
+        min_sites=min_sites,
+        include_junction=include_junction,
+        germline_snps=germline_snps,
+    )
+    if len(tips) == 0:
+        return LineageTrees({}, tips=tips)
+    return build_trees(
+        tips,
+        clone_key=clone_key,
+        method=method,
+        germline_key="germline_alignment_d_mask",
+        sequence_key="sequence_alignment",
+        id_key="sequence_id",
+        traits=traits,
+        collapse=collapse,
+        filter_stop=False,
+        min_seqs=min_seqs,
+        n_starts=n_starts,
+        n_ratchet=n_ratchet,
+        rng=rng,
+        n_jobs=n_jobs,
+    )

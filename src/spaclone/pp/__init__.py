@@ -7,6 +7,7 @@ from .coords import *  # noqa: F403
 from .dedup import *  # noqa: F403
 from .filtering import *  # noqa: F403
 from .loci import *  # noqa: F403
+from .longread import *  # noqa: F403
 from .metrics import *  # noqa: F403
 from .sinks import *  # noqa: F403
 from .validity import *  # noqa: F403

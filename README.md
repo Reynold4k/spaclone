@@ -39,6 +39,8 @@ Spatial immune-repertoire analysis is young. The closest public work (October 20
 
 - [Stereo-XCR-seq analysis code](https://github.com/fengyu9481/Stereo-XCR-seq-LUAD) (Zhan et al., *Nat Commun* 2026, [doi](https://doi.org/10.1038/s41467-026-75405-x)): Stereo-seq BCR maps, a Gi* SHM hotspot map and per-cell class switching.
 - [AIR-SPACE](https://github.com/ShaowenJCornell/AIR-SPACE) (Jiang et al., *PNAS* 2026, [doi](https://doi.org/10.1073/pnas.2504742123)): bead-level BCR maps, regional SHM and IgPhyML trees with tips on beads.
+- [SIRUP](https://github.com/hoehnlab/SIRUP) (Melton et al., bioRxiv 2026, [doi](https://doi.org/10.64898/2026.11.28.768937)): long-read ONT spatial BCR/TCR two-stage UMI + spot consensus, gap/chimera QC, neighbor bleedover collapsing and Dowser trees.
+- [LongAIRR](https://github.com/imkellerlab/LongAIRR) (Schuck et al., bioRxiv 2026, [doi](https://doi.org/10.64898/2026.06.22.733709)): long-read ONT/PacBio AIRR-seq consensus and annotation pipeline.
 - [Spatial VDJ](https://doi.org/10.5281/zenodo.7326539) (Engblom et al., *Science* 2023): Visium BCR/TCR, isotype regions, putative class-switch events and trees split by follicle.
 - [BAITS](https://github.com/zenglab-pku/BAITS) (2026): a Python package for per-location QC, clone families and B-cell aggregates.
 - [McEnany, Good & Cvijović](https://github.com/icvijovic/tonsil-spatial) (bioRxiv 2025, [doi](https://doi.org/10.1101/2025.10.31.685876)): lineage trees with follicle-labelled tips and a migration model.
@@ -102,10 +104,19 @@ spc.pl.hotspot_atlas(hot)                           # the flagship figure
 spc.pl.csr_map(hot)                                 # isotypes and class switches along the IgH locus
 ```
 
-Lineage trees need each record's contig and its V alignment (the AIRR fields `sequence`, `v_sequence_alignment`,
-`v_germline_alignment` and `v_germline_start`, as IgBLAST (`-outfmt 19`) and TRUST4 write them). Clone tables without
-sequences, such as AIR-SPACE's, cannot give trees, and `bcr.lineage_workflow` says so. A synthetic section has them,
-with lineages planted to check the trees against:
+Lineage trees from assembled contigs use `bcr.lineage_workflow` (requiring `sequence`, `v_sequence_alignment`,
+`v_germline_alignment` and `v_germline_start`, as IgBLAST `-outfmt 19` and TRUST4 write them). For long-read MiXCR
+spatial tables (such as AIR-SPACE R2C2), preprocess with `pp.preprocess_long_read` and build germline-rooted parsimony
+trees directly from V alignments with `bcr.build_longread_trees`:
+
+```python
+# long-read spatial BCR/TCR preprocessing (R2C2/AIR-SPACE, ONT/SIRUP, PacBio HiFi)
+raw = spc.io.read_airspace(*spc.datasets.airspace("D21"), collapse=None, long_read_qc=True)
+lr = spc.pp.preprocess_long_read(raw, technology="r2c2")
+trees_lr = spc.bcr.build_longread_trees(lr.air[lr.air["lr_pass_lineage"]], traits=("isotype",))
+```
+
+A synthetic section also provides assembled contigs with lineages planted to check `bcr.lineage_workflow` against:
 
 ```python
 # synthetic section (simulated, no download): contigs with V alignments and planted B-cell lineages

@@ -62,6 +62,7 @@ PACKAGES = [
             ("QC metrics", ["metrics"]),
             ("Filtering and validity", ["filtering", "validity"]),
             ("Deduplication and error variants", ["dedup", "variants"]),
+            ("Long-read BCR and TCR preprocessing", ["longread"]),
             ("Barcode sinks", ["sinks"]),
             ("Contamination", ["contamination"]),
             ("Clones and loci", ["clones", "loci"]),

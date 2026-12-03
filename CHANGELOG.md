@@ -3,6 +3,46 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [semantic versioning](https://semver.org/).
 
+## 1.3.0 (2026-12-03)
+
+- **Long-read spatial BCR and TCR preprocessing (`spaclone.pp.longread`).** Added an end-to-end, pure-Python long-read
+  preprocessing pipeline supporting both MiXCR alignment tables (AIR-SPACE R2C2, Spatial VDJ, Stereo-XCR LR) and
+  AIRR/IgBLAST tables (SIRUP, LongAIRR, Change-O), across all BCR (`IGH`, `IGK`, `IGL`) and TCR (`TRA`, `TRB`, `TRG`,
+  `TRD`) chains:
+  - `pp.preprocess_long_read` (returning `pp.LongReadResult` with `.to_spatial_air()`): technology-adaptive presets
+    (`"auto"`, `"r2c2"`, `"ont"`, `"pacbio_hifi"`), task-stratified pass flags (`lr_pass_clone`, `lr_pass_shm`,
+    `lr_pass_lineage`), optional TCR V-indel rescue (`rescue_tcr_v_indels=True`), optional 1-aa TCR satellite merging
+    and optional spatial bleedover collapsing.
+  - `pp.long_read_qc` and `pp.parse_c3poa_header`: full-V(D)J productivity checking (FR1–FR3 frameshifts/stops in
+    addition to CDR3), V/J aligned lengths, V indel counts and max gap runs, constant-region error rates, SIRUP-parity
+    AIRR gap and non-N proportion metrics, C3POa/R2C2 repeat and polisher parsing, and sliding-window PCR chimera
+    flagging (`>= 6` substitutions in `< 10` nt).
+  - `pp.consensus_long_reads`: within-UMI sequence-identity clustering (`umi_identity=0.95`, separating 7–8 nt UMI
+    collisions from sequencing copies), quality-ranked representative selection (preferring indel-free, full-V(D)J
+    productive, polished, longer V alignments), SIRUP-style two-stage UMI + spot consensus (`level="two_stage"`), and
+    non-destructive hybrid same-clone spot polishing (`polish_same_clone_spot=True`).
+  - `pp.discover_germline_snps` and `pp.mask_germline_snps`: coverage-aware empirical germline SNP discovery from
+    non-SHM controls (TCR, unswitched IGH, and naive light chains), executed *before* chimera filtering so inbred-strain
+    V-gene polymorphisms are not falsely discarded as chimeras.
+  - `pp.collapse_neighbor_bleedover`: KD-tree connected-component collapsing of spatially adjacent spots carrying
+    identical receptor sequences (pure-Python equivalent of `SIRUP::collapseIdenticalNeighbors`).
+- **Long-read options in existing readers and SHM (`io.read_airspace`, `bcr.shm`).** All defaults are unchanged and
+  backward compatible:
+  - `io.read_airspace(..., long_read_qc=True, representative="best")` retains C3POa headers (`descrsR1`), full FR1–FR3
+    productivity, constant-region alignments, assembled `vdj_sequence`, and ranks representative reads by long-read
+    quality rather than file order.
+  - `bcr.shm(..., max_indels=0, germline_snps=..., chimera_window=(6, 10))` excludes indel-bearing and chimeric
+    long-read V alignments from SHM denominators and masks germline SNPs directly.
+- **Direct MiXCR long-read lineage trees (`bcr.mixcr_lineage_tips`, `bcr.build_longread_trees`).** Builds germline-rooted
+  parsimony lineage trees directly from 5'-truncated MiXCR V-region mutation profiles (`v_alignment_mixcr`) with optional
+  multi-spot noise scrubbing (`noise_min_spots=2`) and germline SNP masking, without requiring assembled full-length
+  contigs or external IMGT FASTA files.
+- **Empirical benchmark on AIR-SPACE (GSE286452, 6 lymph nodes, 143,616 reads).** Compared against legacy `spaclone`
+  defaults and strict/relaxed `SIRUP` settings, `pp.preprocess_long_read(..., technology="r2c2")` lowers `>= 3`
+  substitution false positives on zero-SHM negative controls by 6–12× (`TRB`: `7.3%–13.9%` → `1.19%`; `Mock IgD`:
+  `7.6%–12.5%` → `0.00%`; `Mock IgM`: `8.3%–17.5%` → `1.05%`) while retaining 11–48× more IGH spots than `cc >= 2`
+  two-stage consensus on 3'-anchored R2C2 libraries.
+
 ## 1.2.0 (2026-11-16)
 
 - **Antibody-secreting cells instead of plasma cells.** Everything spaclone writes and shows now calls
