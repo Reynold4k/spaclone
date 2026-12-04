@@ -5,13 +5,13 @@
 
 spaclone has no paper. Please cite the version you used:
 
-> Zhu, C. spaclone (version 1.3.0). https://github.com/Reynold4k/spaclone
+> Zhu, C. spaclone (version 1.3.1). https://github.com/Reynold4k/spaclone
 
 ```bibtex
 @software{spaclone,
   author  = {Zhu, Chen},
   title   = {spaclone},
-  version = {1.3.0},
+  version = {1.3.1},
   year    = {2026},
   url     = {https://github.com/Reynold4k/spaclone}
 }

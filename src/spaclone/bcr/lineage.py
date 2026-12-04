@@ -45,6 +45,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 
+from spaclone import _longread_hint as LR
 from spaclone import _schema as S
 from spaclone._utils import RngLike, as_rng
 
@@ -1325,6 +1326,7 @@ def compare_trees(
 # -------------------------------------------------------------------------------------- long-read MiXCR lineages
 
 
+@LR.analysis("mixcr_lineage_tips")
 def mixcr_lineage_tips(
     air: pd.DataFrame,
     *,
@@ -1596,6 +1598,7 @@ def mixcr_lineage_tips(
     return pd.DataFrame(out_rows)
 
 
+@LR.analysis("build_longread_trees")
 def build_longread_trees(
     air: pd.DataFrame,
     *,

@@ -38,6 +38,7 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
+from spaclone import _longread_hint as LR
 from spaclone._utils import SpacloneWarning
 from spaclone.io._container import SpatialAIR
 from spaclone.io._hints import candidates, column_hint, examples
@@ -372,6 +373,7 @@ def _read_airspace_pair(
 # --------------------------------------------------------------------------------------------------------- read
 
 
+@LR.reader("read")
 def read(
     gex: Any,
     airr: Any = None,
@@ -482,6 +484,10 @@ def read(
     PairedReadWarning
         Receptor records left out (spots that are not GEX units), non-integer counts, implausible coordinates in µm
         (check ``unit_um``), or arguments the AIR-SPACE reader does not use.
+    spaclone.LongReadDataWarning
+        Once, when the receptor table is long-read data by a documented signature (an AIR-SPACE clone table, C3POa
+        ``descrsR1`` headers, a SIRUP consensus AIRR table) that has not been through
+        :func:`spaclone.pp.preprocess_long_read`; the evidence is in ``meta["io"]["long_read_input"]``.
 
     References
     ----------

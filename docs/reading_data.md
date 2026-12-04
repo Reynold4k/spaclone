@@ -1,5 +1,14 @@
 # Reading your data
 
+```{important}
+**Short-read and long-read data start differently.** spaclone reads both, for BCR and TCR: short reads (10x /
+Illumina via Cell Ranger, TRUST4, MiXCR, AIRR) and long reads (R2C2 ONT such as AIR-SPACE, 1D ONT such as spAIRR-seq /
+SIRUP, PacBio HiFi such as Spatial VDJ). Short-read records go straight to the analyses. Long-read records first go
+through `spaclone.pp.preprocess_long_read(..., technology=...)`, which removes indels, chimeras, UMI collisions and
+germline SNPs before SHM, clones and trees ({doc}`tutorials/10_shortread_vs_longread_preprocessing`). Reading long-read data that have not been preprocessed
+gives one {class}`~spaclone.LongReadDataWarning`.
+```
+
 spaclone reads the output of the mainstream receptor and spatial-transcriptomics tools directly. One call reads a
 spatial expression source and a receptor table of the same section:
 

@@ -4,7 +4,7 @@ requires = [ "hatchling" ]
 
 [project]
 name = "spaclone"
-version = "1.3.0"
+version = "1.3.1"
 description = "Is spatial immune-receptor data spatial? Calibrated location-trust tests and clonal concentration maps for spatial BCR/TCR data."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -91,7 +91,8 @@ markers = [
   "slow: long-running calibration or power tests (run with -m slow)",
   "browser: interactive figures in a real headless browser (Playwright); skipped when no browser is installed",
 ]
-filterwarnings = [ "error::spaclone._utils.SpacloneWarning" ]
+# LongReadDataWarning is a reminder on real long-read inputs; tests/test_longread_hint.py checks it directly
+filterwarnings = [ "error::spaclone._utils.SpacloneWarning", "ignore::spaclone._longread_hint.LongReadDataWarning" ]
 
 [tool.coverage.run]
 source = [ "spaclone" ]

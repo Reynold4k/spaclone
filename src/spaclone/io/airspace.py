@@ -27,6 +27,7 @@ import numpy as np
 import pandas as pd
 from scipy.spatial import cKDTree
 
+from spaclone import _longread_hint as LR
 from spaclone import _schema as S
 from spaclone.io._container import SpatialAIR
 from spaclone.io._hints import examples
@@ -153,6 +154,7 @@ def _sample_name(path: Path) -> str:
     return stem.split("_", 1)[1] if stem.startswith("GSM") and "_" in stem else stem
 
 
+@LR.reader("read_airspace")
 def read_airspace(
     h5ad: str | Path | ad.AnnData,
     clone_table: str | Path,
@@ -251,6 +253,10 @@ def read_airspace(
     spaclone.io.paired.PairedReadWarning
         When the bead positions in µm are implausible (nearest beads outside 0.2-300 µm apart, or a section wider
         than 5 cm): ``scale_um`` is probably wrong.
+    spaclone.LongReadDataWarning
+        Always, once: AIR-SPACE reads are R2C2 nanopore long reads, to be preprocessed with
+        :func:`spaclone.pp.preprocess_long_read` (``technology="r2c2"``) before clones, SHM and trees. The evidence is
+        in ``meta["io"]["long_read_input"]``.
     """
     if collapse not in ("molecule", None):
         raise ValueError("collapse must be 'molecule' or None")
@@ -528,6 +534,11 @@ def read_airspace(
         "molecule": f"(barcode, umi, locus); representative read: {representative}",
         "productive": "derived: CDR3 in frame and stop-free (MiXCR '*' / '_')",
         "tissue": "authors' rule (>= min_counts and >= min_neighbours within radius)",
+        LR.KEY: LR.evidence(
+            "r2c2",
+            "AIR-SPACE clone table (per-read MiXCR table of R2C2 nanopore consensus reads, GEO GSE286452)"
+            + (", C3POa 'descrsR1' read headers" if "descrsR1" in head.columns else ""),
+        ),
     }
     logger.info(
         "read_airspace: %d beads (%d on tissue), %d records from %d reads",

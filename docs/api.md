@@ -41,6 +41,7 @@ QC, filtering and every applicable location-trust test in one call.
 | [`validate_air`](#spaclone.validate_air) | Check that a receptor table has the columns and types the package relies on. |
 | [`check_install`](#spaclone.check_install) | Which optional features work here, and the exact command that enables each missing one. |
 | [`show_versions`](#spaclone.show_versions) | Print the versions of Python, spaclone, its dependencies, the optional packages and the external tools. |
+| [`LongReadDataWarning`](#spaclone.LongReadDataWarning) | Long-read receptor records were read or analysed without `spaclone.pp.preprocess_long_read`. |
 
 ## Readers and storage (`spaclone.io`)
 
@@ -1009,6 +1010,7 @@ Bridge to IgBLAST, Change-O, SHazaM and dowser round trips (programs installed s
       validate_air
       check_install
       show_versions
+      LongReadDataWarning
       io.read
       io.SpatialAIR
       io.PAIRED_AIRR_FIELDS

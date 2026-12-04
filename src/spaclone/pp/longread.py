@@ -2454,6 +2454,8 @@ def preprocess_long_read(
         "level": "spot_consensus" if eff_level in ("spot", "two_stage") else "molecule",
         "long_read": params,
     }
+    if isinstance(out.attrs["spaclone"].get("long_read_input"), dict):  # the reader's detection record
+        out.attrs["spaclone"]["long_read_input"] = {**out.attrs["spaclone"]["long_read_input"], "preprocessed": True}
     report = pd.DataFrame(report_rows)
     return LongReadResult(
         air=out,

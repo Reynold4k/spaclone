@@ -43,6 +43,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 
+from spaclone import _longread_hint as LR
 from spaclone import _schema as S
 from spaclone._utils import RngLike, SpacloneWarning
 from spaclone.bcr.isotype import isotype as _isotype
@@ -343,6 +344,7 @@ def _reads(air: pd.DataFrame, reads_key: str, min_reads: float) -> np.ndarray:
     return np.full(len(air), np.inf)
 
 
+@LR.analysis("shm")
 def shm(
     air: pd.DataFrame,
     *,
@@ -456,6 +458,10 @@ def shm(
     SHMWarning
         When no record is evaluable: every ``{key}_mutated`` is then False although nothing was measured. The message
         says how many records each floor removed and which argument to change.
+    spaclone.LongReadDataWarning
+        Once, when the records are long-read data (recorded by the reader) that skipped
+        :func:`spaclone.pp.preprocess_long_read`: indels and germline SNPs would then count as mutations. The result
+        is not changed.
 
     Notes
     -----

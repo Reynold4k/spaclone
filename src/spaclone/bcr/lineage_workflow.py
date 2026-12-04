@@ -65,6 +65,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 
+from spaclone import _longread_hint as LR
 from spaclone import _schema as S
 from spaclone._utils import RngLike, SpacloneWarning, as_rng, rng_entropy
 
@@ -712,6 +713,7 @@ def _orientation(xy: np.ndarray, pad_um: float = 10.0) -> dict[str, Any]:
 # ------------------------------------------------------------------------------------------------------ main
 
 
+@LR.analysis("lineage_workflow")
 def lineage_workflow(
     data: Any,
     gex: Any = None,

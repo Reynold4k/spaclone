@@ -3,6 +3,26 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [semantic versioning](https://semver.org/).
 
+## 1.3.1 (2026-12-05)
+
+- **Short-read or long-read, said up front.** The README, the documentation home page, the tutorials page, "Reading
+  your data" and tutorial 10 now open with the same notice: spaclone reads short-read (10x / Illumina via Cell Ranger,
+  TRUST4, MiXCR, AIRR) and long-read (R2C2 ONT such as AIR-SPACE, 1D ONT such as spAIRR-seq / SIRUP, PacBio HiFi such
+  as Spatial VDJ) BCR and TCR data; short-read records go straight to the analyses, long-read records first go through
+  `pp.preprocess_long_read(..., technology=...)`. A "Start here" table in the README points each kind of data to its
+  tutorials.
+- **The package reminds you too: `spaclone.LongReadDataWarning`.** When `spaclone.read`, `io.read_receptors`,
+  `io.read_airr`, `io.read_airspace` or `io.read_spatial_vdj` reads long-read data that have not been through
+  `pp.preprocess_long_read`, one warning per call names the evidence and the preprocessing call to run, with a link to
+  tutorial 10. Long-read data are recognised only from documented signatures: an AIR-SPACE clone table or C3POa
+  `descrsR1` read headers (R2C2 ONT), a SIRUP consensus AIRR table (`cc_bc_umi` with `<cluster>,<barcode>` sequence
+  ids; 1D ONT) and an LR-SpatialVDJ count matrix with `st_barcode` rows (PacBio HiFi); any other table gives no
+  warning. The evidence is kept in `meta["io"]["long_read_input"]`, `air.attrs["spaclone"]["long_read_input"]` and
+  `gex.uns["spaclone"]["long_read_input"]`. `bcr.shm`, `bcr.hotspot_workflow`, `bcr.lineage_workflow`,
+  `bcr.build_longread_trees` and `bcr.mixcr_lineage_tips` warn once in the same way when their records skipped the
+  preprocessing. No result changes. To silence it: `warnings.filterwarnings("ignore",
+  category=spaclone.LongReadDataWarning)`.
+
 ## 1.3.0 (2026-12-03)
 
 - **Long-read spatial BCR and TCR preprocessing (`spaclone.pp.longread`).** Added an end-to-end, pure-Python long-read

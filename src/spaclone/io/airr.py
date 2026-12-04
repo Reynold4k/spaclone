@@ -32,6 +32,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 
+from spaclone import _longread_hint as LR
 from spaclone import _schema as S
 from spaclone._utils import SpacloneWarning
 from spaclone.io._container import SpatialAIR
@@ -501,6 +502,7 @@ def _positions(positions: pd.DataFrame) -> pd.DataFrame:
     return pos
 
 
+@LR.reader("read_airr")
 def read_airr(
     path: str | Path | Sequence[str | Path],
     *,
@@ -627,6 +629,7 @@ def _frame_columns(
     return df.reset_index(drop=True)
 
 
+@LR.reader("read_airr_frame")
 def read_airr_frame(
     table: pd.DataFrame,
     *,

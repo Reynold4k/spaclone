@@ -15,6 +15,16 @@
 
 <p align="center"><sub>The five largest B-cell clones (IGH) of each lymph node in the AIR-SPACE time course; every time point is a different mouse.<br>Bright colours and dashed links, added for this figure: the same or a similar clone found in another mouse. White outline: B-cell-rich area.<br><a href="https://github.com/Reynold4k/spaclone/blob/main/docs/tutorials/07_airspace_time_course.ipynb">Tutorial 07</a> draws the clone map of every day.</sub></p>
 
+> [!IMPORTANT]
+> **Short-read and long-read data start differently.** spaclone reads both, for BCR and TCR: short reads (10x / Illumina via Cell Ranger, TRUST4, MiXCR, AIRR) and long reads (R2C2 ONT such as AIR-SPACE, 1D ONT such as spAIRR-seq / SIRUP, PacBio HiFi such as Spatial VDJ).
+> Short-read records go straight to the analyses. Long-read records first go through `spc.pp.preprocess_long_read(..., technology=...)`, which removes indels, chimeras, UMI collisions and germline SNPs before SHM, clones and trees ([tutorial 10](https://github.com/Reynold4k/spaclone/blob/main/docs/tutorials/10_shortread_vs_longread_preprocessing.ipynb)).
+> Long-read data that have not been preprocessed give one `spc.LongReadDataWarning` when read.
+
+| Start here | |
+|---|---|
+| **Short-read data** (10x, Illumina) | [Quick start](https://github.com/Reynold4k/spaclone/blob/main/docs/tutorials/01_quickstart.ipynb), then the [public spatial VDJ datasets](https://github.com/Reynold4k/spaclone/blob/main/docs/tutorials/11_public_spatial_vdj_atlas.ipynb) |
+| **Long-read data** (R2C2 ONT, 1D ONT, PacBio HiFi) | [Short-read vs long-read preprocessing](https://github.com/Reynold4k/spaclone/blob/main/docs/tutorials/10_shortread_vs_longread_preprocessing.ipynb) first, then any analysis below |
+
 <p align="center"><sub>Each figure below is the spaclone function named in its header, on an AIR-SPACE mouse lymph node (public, GEO GSE286452) and, as a showcase, the StereoIR mouse spleen (Stereo-seq, BGI; data not yet public), drawn by <a href="https://github.com/Reynold4k/spaclone/blob/main/docs/_static/homepage/make_homepage.py">make_homepage.py</a>.<br>Every other figure, with the code that draws it, is in the <a href="https://github.com/Reynold4k/spaclone/tree/main/docs/tutorials">tutorials</a>.</sub></p>
 
 <p align="center"><img src="https://raw.githubusercontent.com/Reynold4k/spaclone/main/docs/_static/homepage/01_airspace_hotspot_overview.png" width="100%" alt="spaclone.pl.hotspot_overview on an AIR-SPACE mouse lymph node, day 21: the switched share (CSR) and the mutated share (SHM) over the node, with the CSR hotspots outlined and numbered"></p>

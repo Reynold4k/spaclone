@@ -31,6 +31,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 
+from spaclone import _longread_hint as LR
 from spaclone import _schema as S
 from spaclone.io._table import binary_kind, peek_table, read_text_table
 from spaclone.io.airr import clean_call, locus_from_call, map_unique
@@ -399,6 +400,13 @@ def _standardise(
     out = out[order + [c for c in out.columns if c not in order]]
     io["n_records"] = int(n)
     io["cell_ids"] = bool("cell_id" in out.columns and fmt.cell_ids)
+    if fmt.name == "airspace_ovp":
+        lr = LR.evidence("r2c2", "AIR-SPACE clone table (per-read MiXCR table of R2C2 nanopore consensus reads, GEO "
+                         "GSE286452)")  # fmt: skip
+    else:
+        lr = LR.detect_frame(df)
+    if lr is not None:
+        io[LR.KEY] = lr
     out.attrs["spaclone"] = {"io": io}
     return out
 
@@ -728,6 +736,7 @@ def receptor_format(source: Any, *, format: str = "auto") -> tuple[ReceptorForma
     return m.format, ev
 
 
+@LR.reader("read_receptors")
 def read_receptors(
     source: Any,
     *,
@@ -789,6 +798,9 @@ def read_receptors(
         out = pd.concat(parts, ignore_index=True)
         out.attrs["spaclone"] = {"io": {**parts[0].attrs["spaclone"]["io"], "files": [str(p) for p in source],
                                         "n_records": int(len(out))}}  # fmt: skip
+        lr = next((r for t in parts if (r := t.attrs["spaclone"]["io"].get(LR.KEY)) is not None), None)
+        if lr is not None:
+            out.attrs["spaclone"]["io"][LR.KEY] = lr
         return out
     # objects
     if is_anndata(source) or is_mudata(source):

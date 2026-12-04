@@ -69,6 +69,7 @@ import numpy as np
 import pandas as pd
 from scipy import ndimage as ndi
 
+from spaclone import _longread_hint as LR
 from spaclone import _schema as S
 from spaclone._utils import RngLike, SpacloneWarning, TestResult, as_rng, mc_pvalue
 from spaclone.bcr.csr import csr_hotspots, region_test
@@ -596,6 +597,7 @@ def _csr_hotspot_column(res: TestResult) -> TestResult:
     return replace(res, table=res.table.rename(columns={"region": "csr_hotspot"}))
 
 
+@LR.analysis("hotspot_workflow")
 def hotspot_workflow(
     data: Any,
     *,

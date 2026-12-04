@@ -31,6 +31,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 
+from spaclone import _longread_hint as LR
 from spaclone.io._container import SpatialAIR
 from spaclone.io._table import peek_table
 from spaclone.io.receptors import read_receptors
@@ -80,6 +81,7 @@ def _load_matrix(source: str | Path | pd.DataFrame) -> pd.DataFrame:
     return pd.read_csv(p, sep=head.sep, low_memory=False)
 
 
+@LR.reader("read_spatial_vdj")
 def read_spatial_vdj(
     gex: ad.AnnData | str | Path | None,
     clonotypes: str | Path | pd.DataFrame,
@@ -216,6 +218,11 @@ def read_spatial_vdj(
         keep_loci = {loci.upper()} if isinstance(loci, str) else {str(x).upper() for x in loci}
         merged = merged[merged["locus"].isin(keep_loci)].reset_index(drop=True)
 
+    # long reads: the LR-SpatialVDJ matrix (PacBio HiFi) has st_barcode rows; the SR matrix (Illumina) clonotype rows
+    lr = clones.attrs.get("spaclone", {}).get("io", {}).get(LR.KEY)
+    if lr is None and orient == "spots_by_clones" and first_col.lower() == "st_barcode":
+        lr = LR.evidence("pacbio_hifi", "LR-SpatialVDJ count matrix: 'st_barcode' rows by clone columns "
+                         "(*-umi-count.tsv, PacBio HiFi; Engblom et al. 2023)")  # fmt: skip
     # Carry tidy AIRR attrs for standalone inspection or spaclone.io.read
     merged.attrs["spaclone"] = {
         "io": {
@@ -229,6 +236,8 @@ def read_spatial_vdj(
             "cell_ids": True,
         }
     }
+    if lr is not None:
+        merged.attrs["spaclone"]["io"][LR.KEY] = lr
     if gex is None:
         return merged
 
@@ -249,6 +258,8 @@ def read_spatial_vdj(
     sa.meta["molecule_level"] = False
     sa.meta["spatial_vdj_orientation"] = orient
     sa.meta["n_unmatched_matrix_entries"] = n_unmatched
+    if lr is not None:
+        sa.meta.setdefault("io", {})[LR.KEY] = lr
     sp_attrs = dict(sa.air.attrs.get("spaclone", {}))
     sp_attrs.update({"reader": "read_spatial_vdj", "level": "clone_spot", "molecule_level": False})
     sa.air.attrs["spaclone"] = sp_attrs

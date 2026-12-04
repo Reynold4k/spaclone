@@ -9,6 +9,7 @@ trust test in one call.
 from importlib.metadata import PackageNotFoundError, version
 
 from . import bcr, datasets, ext, gex, io, nulls, pl, pp, qc, sim, tl
+from ._longread_hint import LongReadDataWarning
 from ._run import run
 from ._schema import validate_air
 from ._utils import TestResult
@@ -21,6 +22,7 @@ except PackageNotFoundError:  # pragma: no cover - running from a source tree
     __version__ = "0+unknown"
 
 __all__ = [
+    "LongReadDataWarning",
     "TestResult",
     "bcr",
     "check_install",
