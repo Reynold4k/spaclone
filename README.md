@@ -50,7 +50,7 @@ Spatial immune-repertoire analysis is young. The closest public work (October 20
 - [Stereo-XCR-seq analysis code](https://github.com/fengyu9481/Stereo-XCR-seq-LUAD) (Zhan et al., *Nat Commun* 2026, [doi](https://doi.org/10.1038/s41467-026-75405-x)): Stereo-seq BCR maps, a Gi* SHM hotspot map and per-cell class switching.
 - [AIR-SPACE](https://github.com/ShaowenJCornell/AIR-SPACE) (Jiang et al., *PNAS* 2026, [doi](https://doi.org/10.1073/pnas.2504742123)): bead-level BCR maps, regional SHM and IgPhyML trees with tips on beads.
 - [SIRUP](https://github.com/hoehnlab/SIRUP) (Melton et al., bioRxiv 2026, [doi](https://doi.org/10.64898/2026.11.28.768937)): long-read ONT spatial BCR/TCR two-stage UMI + spot consensus, gap/chimera QC, neighbor bleedover collapsing and Dowser trees.
-- [LongAIRR](https://github.com/imkellerlab/LongAIRR) (Schuck et al., bioRxiv 2026, [doi](https://doi.org/10.64898/2026.06.22.733709)): long-read ONT/PacBio AIRR-seq consensus and annotation pipeline.
+- [LongAIRR](https://github.com/AGImkeller/LongAIRR) (Schuck et al., bioRxiv 2026, [doi](https://doi.org/10.64898/2026.06.22.733709)): long-read ONT/PacBio AIRR-seq consensus and annotation pipeline.
 - [Spatial VDJ](https://doi.org/10.5281/zenodo.7326539) (Engblom et al., *Science* 2023): Visium BCR/TCR, isotype regions, putative class-switch events and trees split by follicle.
 - [BAITS](https://github.com/zenglab-pku/BAITS) (2026): a Python package for per-location QC, clone families and B-cell aggregates.
 - [McEnany, Good & Cvijović](https://github.com/icvijovic/tonsil-spatial) (bioRxiv 2025, [doi](https://doi.org/10.1101/2025.10.31.685876)): lineage trees with follicle-labelled tips and a migration model.
